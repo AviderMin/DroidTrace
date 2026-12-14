@@ -22,11 +22,48 @@ public sealed class PackagerTests
     }
 
     [TestMethod]
-    public void Redactor_KeepsPrivateIps()
+    public void Redactor_MasksPrivateAndPublicIps_ByDefault()
     {
-        var output = Redactor.Redact("connect to 192.168.1.10 and 10.0.0.5");
+        var output = Redactor.Redact("connect to 192.168.1.10 and 10.0.0.5 and 8.8.8.8");
+        Assert.DoesNotContain("192.168.1.10", output);
+        Assert.DoesNotContain("10.0.0.5", output);
+        Assert.DoesNotContain("8.8.8.8", output);
+        StringAssert.Contains(output, "[IP]");
+    }
+
+    [TestMethod]
+    public void Redactor_KeepsPrivateIps_WhenPrivateDisabled()
+    {
+        var opts = new RedactionOptions(PublicIps: true, PrivateIps: false);
+        var output = Redactor.Redact("lan 192.168.1.10 wan 8.8.8.8", opts);
         StringAssert.Contains(output, "192.168.1.10");
-        StringAssert.Contains(output, "10.0.0.5");
+        Assert.DoesNotContain("8.8.8.8", output);
+    }
+
+    [TestMethod]
+    public void Summary_UsesRoSerialNo_RecordsConnection_AndRedacts()
+    {
+        var summary = new CaptureSummary
+        {
+            Title = "t",
+            Mode = CaptureMode.Adb,
+            Device = new DeviceSummary("22021211RC", "Xiaomi", "13", 33, "UKQ1", "4.19", "fe4ab855", "WirelessTcpIp", "192.168.8.203:41761 / tid=2"),
+            StartedAt = DateTimeOffset.Now,
+            StoppedAt = DateTimeOffset.Now,
+        };
+        var md = SummaryBuilder.Build(summary);
+
+        // 原始 summary 保留真实 ro.serialno 与连接信息
+        StringAssert.Contains(md, "fe4ab855");
+        StringAssert.Contains(md, "WirelessTcpIp");
+        StringAssert.Contains(md, "tid=2");
+
+        // 脱敏后：serialno -> [ID]，LAN IP -> [IP]
+        var redacted = Redactor.Redact(md, new RedactionOptions(Literals: new[] { "fe4ab855" }));
+        Assert.DoesNotContain("fe4ab855", redacted);
+        Assert.DoesNotContain("192.168.8.203", redacted);
+        StringAssert.Contains(redacted, "[ID]");
+        StringAssert.Contains(redacted, "[IP]");
     }
 
     [TestMethod]

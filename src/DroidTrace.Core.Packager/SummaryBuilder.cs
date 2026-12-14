@@ -12,7 +12,9 @@ public sealed record DeviceSummary(
     int SdkInt,
     string RomBuild,
     string KernelVersion,
-    string SerialNo);
+    string SerialNo,
+    string? Connection = null,
+    string? Endpoint = null);
 
 /// <summary>生成 summary.md 所需的全部输入。</summary>
 public sealed record CaptureSummary
@@ -51,6 +53,10 @@ public static class SummaryBuilder
         sb.AppendLine($"| ROM / Build | {s.Device.RomBuild} |");
         sb.AppendLine($"| 内核 | {s.Device.KernelVersion} |");
         sb.AppendLine($"| 序列号 | {s.Device.SerialNo} |");
+        if (!string.IsNullOrWhiteSpace(s.Device.Connection))
+            sb.AppendLine($"| 连接方式 | {s.Device.Connection} |");
+        if (!string.IsNullOrWhiteSpace(s.Device.Endpoint))
+            sb.AppendLine($"| 连接端点 | {s.Device.Endpoint} |");
         sb.AppendLine();
 
         sb.AppendLine("## 抓取时间轴");

@@ -87,4 +87,14 @@ public sealed class CaptureTests
             if (File.Exists(path)) File.Delete(path);
         }
     }
+
+    [TestMethod]
+    public void CaptureFormat_FormatsBytesAndElapsed()
+    {
+        Assert.AreEqual("0 B", CaptureFormat.Bytes(0));
+        Assert.AreEqual("2.0 KB", CaptureFormat.Bytes(2048));
+        Assert.AreEqual("1.5 MB", CaptureFormat.Bytes((long)(1.5 * 1024 * 1024)));
+        Assert.AreEqual("01:05", CaptureFormat.Elapsed(65));
+        Assert.AreEqual("00:00", CaptureFormat.Elapsed(0));
+    }
 }

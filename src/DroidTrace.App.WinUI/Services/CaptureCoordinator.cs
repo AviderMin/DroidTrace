@@ -1,0 +1,159 @@
+using DroidTrace.App.WinUI.State;
+using DroidTrace.Core.Adb;
+using DroidTrace.Core.Capture;
+using DroidTrace.Core.Packager;
+using DroidTrace.Core.Privilege;
+
+namespace DroidTrace.App.WinUI.Services;
+
+/// <summary>单个设备的活跃采集上下文。</summary>
+public sealed class ActiveCapture
+{
+    public required int TransportId { get; init; }
+    public required DeviceSessionContext Session { get; init; }
+    public required CaptureCapabilities Caps { get; init; }
+    public required CaptureRunner Runner { get; init; }
+    public required CancellationTokenSource Cts { get; init; }
+    public required Task RunTask { get; init; }
+    public required DateTimeOffset StartedAt { get; init; }
+    public required string WorkDir { get; init; }
+    public required string LogFile { get; init; }
+    public required TimelineMarkerManager Markers { get; init; }
+    public long LogOffset;
+    public long Bytes;
+    public int AnomalyCount;
+}
+
+/// <summary>
+/// 采集协调器：负责启动 <see cref="CaptureRunner"/>、停止后构建 summary/manifest 并调用
+/// <see cref="ZipPackager"/> 产出 ZIP。日志尾随与异常统计由 WorkspaceService 轮询完成。
+/// </summary>
+public sealed class CaptureCoordinator
+{
+    private readonly AdbClient _adb;
+
+    public CaptureCoordinator(AdbClient adb) => _adb = adb;
+
+    public async Task<ActiveCapture> StartAsync(
+        DeviceSessionContext session,
+        CapturePreset preset,
+        string workDir,
+        CancellationToken outer,
+        CancellationToken ct = default)
+    {
+        var facts = await CapabilityProbe.DetectAsync(_adb, session.TransportId, null, ct).ConfigureAwait(false);
+        ICaptureProvider provider = facts.HasRoot
+            ? new AdbSuProvider(_adb, session.TransportId)
+            : new AdbProvider(_adb, session.TransportId);
+
+        var caps = await provider.ProbeAsync(ct).ConfigureAwait(false);
+        var plan = provider.BuildPlan(caps);
+
+        Directory.CreateDirectory(workDir);
+        var logFile = Path.Combine(workDir, "logs", "logcat_all.txt");
+        var runner = new CaptureRunner(_adb, session.TransportId, workDir);
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(outer);
+        var runTask = runner.RunAsync(plan, null, cts.Token);
+
+        return new ActiveCapture
+        {
+            TransportId = session.TransportId,
+            Session = session,
+            Caps = caps,
+            Runner = runner,
+            Cts = cts,
+            RunTask = runTask,
+            StartedAt = DateTimeOffset.Now,
+            WorkDir = workDir,
+            LogFile = logFile,
+            Markers = new TimelineMarkerManager(DateTimeOffset.Now, 0),
+        };
+    }
+
+    public async Task<ExportVm> StopAsync(ActiveCapture cap, bool redact, CancellationToken ct = default)
+    {
+        try { cap.Cts.Cancel(); } catch { }
+        try { await cap.RunTask.ConfigureAwait(false); } catch (OperationCanceledException) { } catch { }
+        try { cap.Cts.Dispose(); } catch { }
+
+        var props = ReadProps(Path.Combine(cap.WorkDir, "dumps", "props.txt"));
+        string G(string k, string fallback = "—") => props.TryGetValue(k, out var v) && !string.IsNullOrWhiteSpace(v) ? v : fallback;
+        var serialNo = G("ro.serialno", cap.Session.Info.SerialNo);
+
+        var device = new DeviceSummary(
+            G("ro.product.model", cap.Session.Info.Model ?? "—"),
+            G("ro.product.manufacturer", "—"),
+            G("ro.build.version.release", cap.Session.Info.AndroidVersion ?? "—"),
+            int.TryParse(G("ro.build.version.sdk", "0"), out var sdk) ? sdk : 0,
+            G("ro.build.display.id", "—"),
+            G("ro.kernel.version", "—"),
+            serialNo,
+            cap.Session.TransportType.ToString(),
+            $"{cap.Session.Serial} / tid={cap.Session.TransportId}");
+
+        var files = Directory.Exists(cap.WorkDir)
+            ? Directory.GetFiles(cap.WorkDir, "*", SearchOption.AllDirectories)
+                .Select(f => Path.GetRelativePath(cap.WorkDir, f)).ToArray()
+            : Array.Empty<string>();
+
+        var stoppedAt = DateTimeOffset.Now;
+        var summary = new CaptureSummary
+        {
+            Title = "DroidTrace 诊断报告",
+            Mode = cap.Caps.Mode,
+            Device = device,
+            StartedAt = cap.StartedAt,
+            StoppedAt = stoppedAt,
+            Files = files,
+            JobResults = cap.Runner.Results,
+            Markers = cap.Markers.Snapshot(),
+        };
+
+        var manifestFiles = new List<ManifestFile>();
+        foreach (var f in files)
+        {
+            var full = Path.Combine(cap.WorkDir, f);
+            if (File.Exists(full))
+                manifestFiles.Add(await ManifestBuilder.DescribeFileAsync(f, full, ct).ConfigureAwait(false));
+        }
+        var manifest = ManifestBuilder.Build(device, cap.Caps.Mode, cap.StartedAt, stoppedAt,
+            cap.Caps.Enabled, manifestFiles, cap.Runner.Results);
+
+        var summaryMd = SummaryBuilder.Build(summary);
+        var options = redact ? new RedactionOptions(Literals: new[] { serialNo }) : RedactionOptions.None;
+        var zipPath = Path.Combine(Path.GetTempPath(), $"DroidTrace_{DateTime.Now:yyyyMMdd_HHmmss}.zip");
+        var zip = await new ZipPackager(options).PackageAsync(cap.WorkDir, zipPath, new Dictionary<string, string>
+        {
+            ["summary.md"] = summaryMd,
+            ["manifest.json"] = ManifestBuilder.Serialize(manifest),
+        }, ct).ConfigureAwait(false);
+
+        var jobs = cap.Runner.Results
+            .OrderBy(r => r.JobId)
+            .Select(r => new JobVm(r.JobId, r.Status.ToString(), r.BytesWritten, r.DurationMs, r.ErrorMessage))
+            .ToArray();
+
+        return new ExportVm(zip, summaryMd, jobs);
+    }
+
+    private static Dictionary<string, string> ReadProps(string path)
+    {
+        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!File.Exists(path))
+            return dict;
+        foreach (var line in File.ReadLines(path))
+        {
+            var l = line.Trim();
+            if (!l.StartsWith('['))
+                continue;
+            var close = l.IndexOf(']');
+            if (close <= 1)
+                continue;
+            var key = l[1..close];
+            var rest = l[(close + 1)..].Trim();
+            if (rest.StartsWith('[') && rest.EndsWith(']'))
+                dict[key] = rest[1..^1];
+        }
+        return dict;
+    }
+}
