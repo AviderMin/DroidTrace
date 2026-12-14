@@ -16,7 +16,6 @@
     <WinUISDKReferences>false</WinUISDKReferences>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <NoWarn>$(NoWarn);REACTOR_THEME_001</NoWarn>
   </PropertyGroup>
 
   <!-- 默认：非打包（无需 MSIX 注册，dotnet run 直接启动） -->

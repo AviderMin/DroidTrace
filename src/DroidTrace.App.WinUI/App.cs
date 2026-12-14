@@ -1,12 +1,19 @@
-using Microsoft.UI.Reactor;
-using Microsoft.UI.Reactor.Core;
-using static Microsoft.UI.Reactor.Factories;
 using DroidTrace.App.WinUI.Pages;
 using DroidTrace.App.WinUI.Services;
 
-// DroidTrace：真实可用的多设备安卓抓取客户端（WinUI 3 + Reactor MVU）。
-// 高频采集/日志/帧全部在 Services 层，UI 仅节流拉取轻量快照。
-ReactorApp.Run<App>("DroidTrace", width: 1440, height: 900);
+// DroidTrace：多设备安卓系统级抓包与日志诊断桌面端（WinUI 3 + Reactor MVU）。
+// 高频采集/日志尾随在 Services 层独立线程运行，UI 仅定时读取轻量快照。
+var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico");
+ReactorApp.Run<App>(new WindowSpec
+{
+    Title = "DroidTrace",
+    Width = 1440,
+    Height = 900,
+    MinWidth = 1040,
+    MinHeight = 680,
+    StartPosition = WindowStartPosition.CenterOnCurrent,
+    Icon = File.Exists(iconPath) ? WindowIcon.FromPath(iconPath) : null,
+});
 
 public sealed class App : Component
 {

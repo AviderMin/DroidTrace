@@ -3,21 +3,14 @@ using DroidTrace.Core.Capture;
 
 namespace DroidTrace.App.WinUI.State;
 
-public enum CapturePreset
-{
-    MaxCapability,
-    AppCrash,
-    SystemDiagnosis,
-}
-
-public sealed record DeviceLinkVm(int TransportId, AdbTransportType Type, bool IsActive)
+public sealed record DeviceLinkVm(int TransportId, AdbTransportType Type, string Serial, bool IsActive)
 {
     public string Badge => Type switch
     {
         AdbTransportType.Usb => "USB",
         AdbTransportType.WirelessTcpIp => "Wi-Fi",
         AdbTransportType.WirelessTls => "TLS",
-        _ => "?",
+        _ => "未知",
     };
 }
 
@@ -26,6 +19,8 @@ public sealed record DeviceVm(
     string Model,
     string Android,
     string ModeBadge,
+    int ActiveTransportId,
+    string Endpoint,
     AdbTransportType SelectedLink,
     IReadOnlyList<DeviceLinkVm> Links,
     bool IsRecording,
@@ -35,21 +30,53 @@ public sealed record LogRow(long Seq, string Time, string Level, string Tag, str
 
 public sealed record JobVm(string JobId, string Status, long Bytes, long DurationMs, string? Error);
 
+public sealed record MarkerVm(string Label, long ElapsedMs, string? ScreenshotPath, DateTimeOffset Timestamp);
+
 public sealed record UiSnapshot(
     IReadOnlyList<DeviceVm> Devices,
+    int? SelectedTransportId,
     bool Capturing,
     int ElapsedSec,
     long BytesCaptured,
     int AnomalyCount,
     int MarkerCount,
+    IReadOnlyList<MarkerVm> Markers,
     string? LastScreenshot,
+    int TotalLogCount,
     IReadOnlyList<LogRow> Logs,
     IReadOnlyList<JobVm> Jobs,
+    bool IsBusy,
+    string? BusyText,
+    string? NoticeText,
+    bool NoticeIsError,
     string StatusText)
 {
     public static UiSnapshot Empty { get; } = new(
-        Array.Empty<DeviceVm>(), false, 0, 0, 0, 0, null,
-        Array.Empty<LogRow>(), Array.Empty<JobVm>(), "正在初始化…");
+        Array.Empty<DeviceVm>(),
+        null,
+        false,
+        0,
+        0,
+        0,
+        0,
+        Array.Empty<MarkerVm>(),
+        null,
+        0,
+        Array.Empty<LogRow>(),
+        Array.Empty<JobVm>(),
+        false,
+        null,
+        null,
+        false,
+        "正在初始化…");
 }
 
-public sealed record ExportVm(string ZipPath, string SummaryMarkdown, IReadOnlyList<JobVm> Jobs);
+public sealed record ExportVm(
+    string ZipPath,
+    long ZipSizeBytes,
+    string DeviceModel,
+    int ElapsedSec,
+    int MarkerCount,
+    int AnomalyCount,
+    string SummaryMarkdown,
+    IReadOnlyList<JobVm> Jobs);

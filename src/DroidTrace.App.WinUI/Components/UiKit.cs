@@ -1,30 +1,79 @@
-using Microsoft.UI.Reactor.Core;
-using static Microsoft.UI.Reactor.Factories;
-
 namespace DroidTrace.App.WinUI.Components;
 
-/// <summary>小型视觉构件：徽章、级别芯片、胶囊。</summary>
+/// <summary>Fluent Design 2 基础构件与语义样式助手（全量使用 WinUI Theme token）。</summary>
 public static class UiKit
 {
-    public static Element Badge(string text, string background = "#33808080") =>
-        Border(Caption(text)).Background(background).CornerRadius(4).Padding(6, 1, 6, 1);
+    public const string MonoFont = "Cascadia Mono, Consolas";
+    public const string IconFont = "Segoe Fluent Icons, Segoe MDL2 Assets";
+
+    public static FontIconData GlyphData(string glyph, double size = 14) =>
+        FontIcon(glyph, fontFamily: IconFont, fontSize: size);
+
+    public static Element Glyph(string glyph, double size = 14) =>
+        Icon(GlyphData(glyph, size));
+
+    public static Element Badge(string text, ThemeRef bg, ThemeRef fg) =>
+        Border(Caption(text).SemiBold().Foreground(fg))
+            .Background(bg)
+            .CornerRadius(4)
+            .Padding(8, 4, 8, 4);
+
+    public static Element StatusPill(string glyph, string text, ThemeRef bg, ThemeRef fg) =>
+        Border(
+            HStack(4,
+                Glyph(glyph, 12).Foreground(fg).VAlign(VerticalAlignment.Center),
+                Caption(text).SemiBold().Foreground(fg).VAlign(VerticalAlignment.Center)))
+            .Background(bg)
+            .CornerRadius(8)
+            .Padding(8, 4, 8, 4);
 
     public static Element LevelChip(string level)
     {
-        var bg = level switch
+        var (bg, fg) = level switch
         {
-            "E" or "F" or "A" => "#33D13438",
-            "W" => "#33FFB900",
-            "I" => "#330078D4",
-            "D" => "#33808080",
-            _ => "#22808080",
+            "E" or "F" or "A" => (Theme.SystemCriticalBackground, Theme.SystemCritical),
+            "W" => (Theme.SystemCautionBackground, Theme.SystemCaution),
+            "I" => (Theme.SystemAttentionBackground, Theme.SystemAttention),
+            _ => (Theme.SystemNeutralBackground, Theme.SecondaryText),
         };
-        return Border(Caption(string.IsNullOrEmpty(level) ? "?" : level))
-            .Background(bg).CornerRadius(3).Padding(5, 0, 5, 0).Width(24);
+
+        return Border(
+            Caption(string.IsNullOrEmpty(level) ? "?" : level)
+                .SemiBold()
+                .Foreground(fg)
+                .FontFamily(MonoFont)
+                .HAlign(HorizontalAlignment.Center))
+            .Background(bg)
+            .CornerRadius(4)
+            .Padding(4, 0, 4, 0)
+            .Width(28);
     }
 
-    public static Element Pill(bool active, string text) =>
-        Border(BodyStrong(text))
-            .Background(active ? "#33D13438" : "#22808080")
-            .CornerRadius(12).Padding(10, 3, 10, 3);
+    public static ButtonElement DangerButton(Element content, Action onClick, string automationName) =>
+        Button(content, onClick)
+            .Resources(r => r
+                .Set("ButtonBackground", Theme.SystemCritical)
+                .Set("ButtonBackgroundPointerOver", Theme.SystemCritical)
+                .Set("ButtonBackgroundPressed", Theme.SystemCritical)
+                .Set("ButtonBackgroundDisabled", Theme.ControlFillDisabled)
+                .Set("ButtonForeground", Theme.Ref("TextOnAccentFillColorPrimaryBrush"))
+                .Set("ButtonForegroundPointerOver", Theme.Ref("TextOnAccentFillColorPrimaryBrush"))
+                .Set("ButtonForegroundPressed", Theme.Ref("TextOnAccentFillColorSecondaryBrush"))
+                .Set("ButtonBorderBrush", Theme.SystemCritical)
+                .Set("ButtonBorderBrushPointerOver", Theme.SystemCritical)
+                .Set("ButtonBorderBrushPressed", Theme.SystemCritical))
+            .AutomationName(automationName);
+
+    public static Element HorizontalDivider() =>
+        Border(Empty()).Height(1).Background(Theme.DividerStroke);
+
+    public static BorderElement PanelCard(Element content, double padding = 12) =>
+        Border(content)
+            .Background(Theme.CardBackground)
+            .WithBorder(Theme.CardStroke, 1)
+            .CornerRadius(8)
+            .Padding(padding);
+
+    public static TextBlockElement TabularText(TextBlockElement tb) =>
+        tb.Set(t => Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(t, FontNumeralAlignment.Tabular));
 }

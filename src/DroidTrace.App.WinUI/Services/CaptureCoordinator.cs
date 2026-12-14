@@ -19,14 +19,16 @@ public sealed class ActiveCapture
     public required string WorkDir { get; init; }
     public required string LogFile { get; init; }
     public required TimelineMarkerManager Markers { get; init; }
+    public AnomalyWatcher Anomaly { get; } = new();
+    public readonly object FileSync = new();
     public long LogOffset;
     public long Bytes;
     public int AnomalyCount;
 }
 
 /// <summary>
-/// 采集协调器：负责启动 <see cref="CaptureRunner"/>、停止后构建 summary/manifest 并调用
-/// <see cref="ZipPackager"/> 产出 ZIP。日志尾随与异常统计由 WorkspaceService 轮询完成。
+/// 采集协调器：负责启动 <see cref="CaptureRunner"/>、应用预设、停止后构建 summary/manifest 并调用
+/// <see cref="ZipPackager"/> 产出 ZIP。
 /// </summary>
 public sealed class CaptureCoordinator
 {
@@ -47,7 +49,7 @@ public sealed class CaptureCoordinator
             : new AdbProvider(_adb, session.TransportId);
 
         var caps = await provider.ProbeAsync(ct).ConfigureAwait(false);
-        var plan = provider.BuildPlan(caps);
+        var plan = CapturePresetFilter.Apply(provider.BuildPlan(caps), preset);
 
         Directory.CreateDirectory(workDir);
         var logFile = Path.Combine(workDir, "logs", "logcat_all.txt");
@@ -97,6 +99,7 @@ public sealed class CaptureCoordinator
             : Array.Empty<string>();
 
         var stoppedAt = DateTimeOffset.Now;
+        var markers = cap.Markers.Snapshot();
         var summary = new CaptureSummary
         {
             Title = "DroidTrace 诊断报告",
@@ -106,7 +109,7 @@ public sealed class CaptureCoordinator
             StoppedAt = stoppedAt,
             Files = files,
             JobResults = cap.Runner.Results,
-            Markers = cap.Markers.Snapshot(),
+            Markers = markers,
         };
 
         var manifestFiles = new List<ManifestFile>();
@@ -128,12 +131,23 @@ public sealed class CaptureCoordinator
             ["manifest.json"] = ManifestBuilder.Serialize(manifest),
         }, ct).ConfigureAwait(false);
 
+        var zipSize = File.Exists(zip) ? new FileInfo(zip).Length : 0;
+        var elapsedSec = (int)Math.Max(0, (stoppedAt - cap.StartedAt).TotalSeconds);
+
         var jobs = cap.Runner.Results
             .OrderBy(r => r.JobId)
             .Select(r => new JobVm(r.JobId, r.Status.ToString(), r.BytesWritten, r.DurationMs, r.ErrorMessage))
             .ToArray();
 
-        return new ExportVm(zip, summaryMd, jobs);
+        return new ExportVm(
+            zip,
+            zipSize,
+            device.Model,
+            elapsedSec,
+            markers.Count,
+            cap.AnomalyCount,
+            summaryMd,
+            jobs);
     }
 
     private static Dictionary<string, string> ReadProps(string path)

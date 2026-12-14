@@ -1,5 +1,6 @@
 using System.Text;
 using DroidTrace.Core.Capture;
+using DroidTrace.Core.Privilege;
 
 namespace DroidTrace.Tests;
 
@@ -96,5 +97,59 @@ public sealed class CaptureTests
         Assert.AreEqual("1.5 MB", CaptureFormat.Bytes((long)(1.5 * 1024 * 1024)));
         Assert.AreEqual("01:05", CaptureFormat.Elapsed(65));
         Assert.AreEqual("00:00", CaptureFormat.Elapsed(0));
+    }
+
+    [TestMethod]
+    public void CapturePresetFilter_MaxCapabilityKeepsAllJobs()
+    {
+        var plan = BuildSamplePlan();
+        var applied = CapturePresetFilter.Apply(plan, CapturePreset.MaxCapability);
+        Assert.AreSame(plan, applied);
+    }
+
+    [TestMethod]
+    public void CapturePresetFilter_FiltersAppCrashAndSystemDiagnosis()
+    {
+        var plan = BuildSamplePlan();
+
+        var appCrash = CapturePresetFilter.Apply(plan, CapturePreset.AppCrash);
+        CollectionAssert.AreEquivalent(
+            new[] { "logcat", "crash", "props", "anr", "tombstones", "dropbox" },
+            appCrash.Jobs.Select(j => j.Id).ToArray());
+
+        var sysDiag = CapturePresetFilter.Apply(plan, CapturePreset.SystemDiagnosis);
+        CollectionAssert.AreEquivalent(
+            new[] { "logcat", "kernel", "selinux", "props", "dumpsys" },
+            sysDiag.Jobs.Select(j => j.Id).ToArray());
+    }
+
+    [TestMethod]
+    public void CapturePresetFilter_FallsBackToOriginalWhenNoJobsMatch()
+    {
+        var plan = new CapturePlan(new[]
+        {
+            new CaptureJob("bugreport", CaptureKind.Bugreport, "dumps/bugreport.zip", new ExecOutCommand("bugreportz")),
+        });
+
+        var applied = CapturePresetFilter.Apply(plan, CapturePreset.AppCrash);
+        Assert.AreSame(plan, applied);
+    }
+
+    private static CapturePlan BuildSamplePlan()
+    {
+        var src = new ExecOutCommand("echo ok");
+        return new CapturePlan(new[]
+        {
+            new CaptureJob("logcat", CaptureKind.LogcatAll, "logs/logcat_all.txt", src),
+            new CaptureJob("crash", CaptureKind.LogcatCrash, "logs/logcat_crash.txt", src),
+            new CaptureJob("kernel", CaptureKind.KernelLog, "logs/kernel_dmesg.txt", src),
+            new CaptureJob("selinux", CaptureKind.SelinuxAvc, "logs/selinux_avc.txt", src),
+            new CaptureJob("props", CaptureKind.Props, "dumps/props.txt", src),
+            new CaptureJob("dumpsys", CaptureKind.DumpsysSummary, "dumps/dumpsys_summary.txt", src),
+            new CaptureJob("anr", CaptureKind.Anr, "dumps/anr", src),
+            new CaptureJob("tombstones", CaptureKind.Tombstones, "dumps/tombstones", src),
+            new CaptureJob("dropbox", CaptureKind.Dropbox, "dumps/dropbox.txt", src),
+            new CaptureJob("bugreport", CaptureKind.Bugreport, "dumps/bugreport.zip", src),
+        });
     }
 }
