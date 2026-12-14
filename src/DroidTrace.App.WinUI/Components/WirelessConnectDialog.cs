@@ -5,7 +5,7 @@ namespace DroidTrace.App.WinUI.Components;
 
 public sealed record WirelessDialogProps(Action Close);
 
-/// <summary>无线连接/配对弹窗：mDNS 发现、直连、断开、Android 11+ 配对。</summary>
+/// <summary>无线连接/配对弹窗：mDNS 发现、直连、断开、Android 11+ 配对、USB 一键转无线。</summary>
 public sealed class WirelessConnectDialog : Component<WirelessDialogProps>
 {
     public override Element Render()
@@ -38,6 +38,11 @@ public sealed class WirelessConnectDialog : Component<WirelessDialogProps>
             try { var r = await svc.PairAsync(host, ParsePort(port), code); setStatus(r.Success ? "配对成功：" + r.Message : "配对失败：" + r.Message); }
             catch (Exception ex) { setStatus("配对失败：" + ex.Message); }
         }
+        async void ToTcp()
+        {
+            try { var r = await svc.EnableTcpIpAsync(5555); setStatus(r is null ? "请先选择一个设备" : $"{r.Status}: {r.Message}"); }
+            catch (Exception ex) { setStatus("转无线失败：" + ex.Message); }
+        }
 
         var serviceButtons = services
             .Select(sv => (Element)Button($"{sv.Name}   {sv.Ip}:{sv.Port}", () => { setHost(sv.Ip ?? host); setPort(sv.Port.ToString()); })
@@ -54,13 +59,14 @@ public sealed class WirelessConnectDialog : Component<WirelessDialogProps>
                 Button("mDNS 发现", Discover),
                 Button("直连", Connect),
                 Button("断开", Disconnect),
-                Button("配对", Pair)),
+                Button("配对", Pair),
+                Button("一键转无线(5555)", ToTcp)),
             Caption(status),
             When(services.Count > 0, () => VStack(4, serviceButtons)),
             HStack(8, Button("关闭", close))
         ).Padding(16);
 
-        return Border(body).Background("#F2202020").CornerRadius(10).MinWidth(560).MaxWidth(760);
+        return Border(body).Background("#F2202020").CornerRadius(10).MinWidth(560).MaxWidth(820);
     }
 
     private static int ParsePort(string s) => int.TryParse(s, out var p) ? p : 5555;

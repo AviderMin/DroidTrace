@@ -84,7 +84,7 @@ public sealed class MainPage : Component
                 Border(LogViewerPanel.Render(logs, level, keyword, paused, setLevel, setKeyword, setPaused))
                     .Flex(grow: 1, basis: 1)
             ).Flex(grow: 1, basis: 0),
-            CaptureControlBar.Render(snap, Toggle, Marker).Flex(shrink: 0)
+            CaptureControlBar.Render(snap, svc.Preset, svc.RedactEnabled, p => { svc.Preset = p; }, r => { svc.RedactEnabled = r; }, Toggle, Marker).Flex(shrink: 0)
         ).OnKeyDown((s, e) =>
         {
             if (e.Key == VirtualKey.F9)
