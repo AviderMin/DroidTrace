@@ -2,7 +2,7 @@
   <PropertyGroup>
     <!-- 双模式开关：
          默认非打包（dotnet run 直启）；-p:DroidTracePackaged=true 恢复 MSIX。
-         非打包下可再选自包含（默认 true）或框架依赖：-p:DroidTraceSelfContained=false。 -->
+         非打包下默认框架依赖；-p:DroidTraceSelfContained=true 启用自包含。 -->
     <DroidTracePackaged Condition="'$(DroidTracePackaged)' == ''">false</DroidTracePackaged>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
@@ -21,7 +21,7 @@
 
   <!-- 默认：非打包（无需 MSIX 注册，dotnet run 直接启动） -->
   <PropertyGroup Condition="'$(DroidTracePackaged)' != 'true'">
-    <DroidTraceSelfContained Condition="'$(DroidTraceSelfContained)' == ''">true</DroidTraceSelfContained>
+    <DroidTraceSelfContained Condition="'$(DroidTraceSelfContained)' == ''">false</DroidTraceSelfContained>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>$(DroidTraceSelfContained)</WindowsAppSDKSelfContained>
     <WindowsAppSdkUndockedRegFreeWinRTInitialize Condition="'$(DroidTraceSelfContained)' == 'true'">true</WindowsAppSdkUndockedRegFreeWinRTInitialize>

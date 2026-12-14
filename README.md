@@ -86,7 +86,8 @@ $env:DROIDTRACE_ADB = "D:\Applications\Android-SDK\platform-tools\adb.exe"
 
 ## 运行（双模式启动，Sprint 2.5）
 
-- 默认（非打包 · 自包含）：`dotnet run --project src/DroidTrace.App.WinUI`
-- 非打包 · 框架依赖（本机已验证可启动窗口，需已安装 Windows App Runtime）：
-  `dotnet run --project src/DroidTrace.App.WinUI -p:DroidTraceSelfContained=false`
+- 默认（非打包 · 框架依赖，本机已实测可启动窗口，需已安装 Windows App Runtime）：
+  `dotnet run --project src/DroidTrace.App.WinUI`
+- 非打包 · 自包含（免全局运行时；本机 WinAppSDK 2.7.2 自包含激活存在 0x80040111，待修复）：
+  `dotnet run --project src/DroidTrace.App.WinUI -p:DroidTraceSelfContained=true`
 - MSIX 打包构建：`dotnet build src/DroidTrace.App.WinUI -p:DroidTracePackaged=true`
