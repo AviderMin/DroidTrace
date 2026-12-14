@@ -4,7 +4,7 @@ using DroidTrace.Core.Adb;
 namespace DroidTrace.Core.Scrcpy;
 
 /// <summary>
-/// scrcpy-server 生命周期管理：推送、启动、清理。
+/// scrcpy-server 生命周期管理：推送（原生 sync 协议，不调用 adb.exe push）、启动、清理。
 /// 说明：视频流接收、H.264/H.265 硬解渲染与本地直录封装由 PC 端媒体层实现，
 /// 此处仅负责设备侧进程编排，媒体管线以 TODO 标注对接点。
 /// </summary>
@@ -24,20 +24,16 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
         _localServerPath = localServerPath;
     }
 
-    /// <summary>把 scrcpy-server 推送到设备 /data/local/tmp。</summary>
+    /// <summary>把 scrcpy-server 推送到设备 /data/local/tmp（走原生 sync，SEND 分片 ≤64KB）。</summary>
     public async Task PushServerAsync(CancellationToken ct = default)
     {
-        var adb = AdbServer.AdbPath ?? throw new AdbException("未找到 adb.exe，无法推送 scrcpy-server。");
         if (!File.Exists(_localServerPath))
             throw new FileNotFoundException("未找到本地 scrcpy-server 二进制。", _localServerPath);
 
-        var psi = new ProcessStartInfo(adb) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        psi.ArgumentList.Add("-s");
-        psi.ArgumentList.Add(_serial);
-        psi.ArgumentList.Add("push");
-        psi.ArgumentList.Add(_localServerPath);
-        psi.ArgumentList.Add(ScrcpyArgs.RemoteServerPath);
-        await RunAdbAsync(psi, ct).ConfigureAwait(false);
+        await using var sync = await _client.OpenSyncAsync(_transportId, ct).ConfigureAwait(false);
+        await using var stream = File.OpenRead(_localServerPath);
+        await sync.SendAsync(ScrcpyArgs.RemoteServerPath, stream, AdbSyncClient.Mode0644, DateTimeOffset.Now, ct)
+            .ConfigureAwait(false);
     }
 
     /// <summary>启动设备端 scrcpy-server（后台进程，PC 端随后连接视频/控制 socket）。</summary>
@@ -71,17 +67,6 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
         catch (AdbException)
         {
             // 设备已断开时忽略清理失败
-        }
-    }
-
-    private static async Task RunAdbAsync(ProcessStartInfo psi, CancellationToken ct)
-    {
-        using var process = Process.Start(psi) ?? throw new AdbException("无法启动 adb 子进程。");
-        await process.WaitForExitAsync(ct).ConfigureAwait(false);
-        if (process.ExitCode != 0)
-        {
-            var err = await process.StandardError.ReadToEndAsync(ct).ConfigureAwait(false);
-            throw new AdbException($"adb 命令失败(exit {process.ExitCode}): {err}");
         }
     }
 

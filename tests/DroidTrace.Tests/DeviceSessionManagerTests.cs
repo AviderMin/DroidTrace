@@ -1,0 +1,103 @@
+using DroidTrace.Core.Adb;
+
+namespace DroidTrace.Tests;
+
+[TestClass]
+public sealed class DeviceSessionManagerTests
+{
+    private static async IAsyncEnumerable<AdbDevice[]> EmptyTracker()
+    {
+        await Task.CompletedTask;
+        yield break;
+    }
+
+    private static DeviceSessionManager CreateManager(string workRoot)
+    {
+        var probe = new Func<AdbDevice, CancellationToken, Task<DeviceInfo?>>(
+            (_, _) => Task.FromResult<DeviceInfo?>(new DeviceInfo("S1", "Pixel", "14")));
+        return new DeviceSessionManager(_ => EmptyTracker(), probe, workRoot);
+    }
+
+    private static AdbDevice Usb(int tid, string serial) =>
+        new() { Serial = serial, TransportId = tid, State = AdbDeviceState.Device, TransportType = AdbTransportType.Usb };
+
+    private static AdbDevice Wireless(int tid, string serial) =>
+        new() { Serial = serial, TransportId = tid, State = AdbDeviceState.Device, TransportType = AdbTransportType.WirelessTcpIp };
+
+    [TestMethod]
+    public async Task AggregatesSameMachine_AndPrefersUsb()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "dt_sess_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var mgr = CreateManager(root);
+        try
+        {
+            await mgr.ApplySnapshotAsync(new[] { Usb(1, "usb123"), Wireless(2, "192.168.1.5:5555") });
+
+            Assert.HasCount(2, mgr.Sessions);
+            Assert.HasCount(1, mgr.GetPhysicalDevices());
+
+            var physical = mgr.GetPhysicalDevices()[0];
+            Assert.AreEqual("S1", physical.SerialNo);
+            Assert.IsTrue(physical.IsMultiLink);
+            Assert.AreEqual(AdbTransportType.Usb, physical.Preferred.TransportType);
+            Assert.AreEqual(1, physical.Preferred.TransportId);
+        }
+        finally
+        {
+            await mgr.DisposeAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [TestMethod]
+    public async Task OfflineIsolates_OnlyRemovesThatTransport()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "dt_sess_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var mgr = CreateManager(root);
+        try
+        {
+            int offline = 0;
+            mgr.DeviceOffline += _ => offline++;
+
+            await mgr.ApplySnapshotAsync(new[] { Usb(1, "usb123"), Wireless(2, "192.168.1.5:5555") });
+            var usb = mgr.Sessions.First(s => s.TransportId == 1);
+            var wifi = mgr.Sessions.First(s => s.TransportId == 2);
+
+            // USB 拔线，仅保留无线
+            await mgr.ApplySnapshotAsync(new[] { Wireless(2, "192.168.1.5:5555") });
+
+            Assert.AreEqual(1, offline);
+            Assert.HasCount(1, mgr.Sessions);
+            Assert.IsFalse(usb.IsActive);
+            Assert.IsTrue(wifi.IsActive);
+            Assert.IsFalse(wifi.Token.IsCancellationRequested, "其他设备的取消令牌不得被连带取消");
+        }
+        finally
+        {
+            await mgr.DisposeAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [TestMethod]
+    public async Task SelectLink_ByPreference()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "dt_sess_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var mgr = CreateManager(root);
+        try
+        {
+            await mgr.ApplySnapshotAsync(new[] { Usb(1, "usb123"), Wireless(2, "192.168.1.5:5555") });
+
+            Assert.AreEqual(1, mgr.SelectLink("S1")!.TransportId);
+            Assert.AreEqual(2, mgr.SelectLink("S1", AdbTransportType.WirelessTcpIp)!.TransportId);
+        }
+        finally
+        {
+            await mgr.DisposeAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+}

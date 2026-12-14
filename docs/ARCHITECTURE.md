@@ -74,3 +74,11 @@ PlaintextBugReport_<Model>_<YYYYMMDD_HHmmss>.zip
 - H.264/H.265 → MP4 Remux 直录、设备墙钟/单调时钟对齐、分段 screenrecord 降级拼接。
 - Shizuku Companion 桥接的真实传输实现（`IShizukuBridge`）。
 - 多设备 `DeviceSessionContext` 生命周期与 `/data/local/tmp` 残余进程清理钩子的 UI 接线。
+
+## 7. Sprint 1 更新（已实现）
+
+- **协议修正**：`host:transport-id:<id>` 精确路由；设备端原始输出服务 `exec:`（`AdbDeviceConnection.ExecOutAsync`）。
+- **`AdbSyncClient`**：`SEND`（≤64KB 分片、mode/mtime）/`RECV`/`LIST`；DENT 真实布局为 `id+mode+size+time+namelen+name`。
+- **无线 ADB**：`AdbClient.ConnectAsync/DisconnectAsync/PairAsync/ListMdnsServicesAsync/EnableTcpIpAsync/GetDeviceIpAsync`，结构化结果 `AdbConnectResult`/`AdbPairResult`/`MdnsService`；`AdbTransportType` 三态自动识别。
+- **`DeviceSessionManager`**：consume `host:track-devices-l`、断线重连、`transport_id` 主键、`ro.serialno` 物理聚合、USB 优先、独立 `CancellationTokenSource`/工作目录/清理钩子、单设备下线隔离。
+- **`CaptureRunner` 可观测性**：`JobResult`（Succeeded/Failed/Skipped/Empty）写入 manifest/summary；空/失败任务不留 0 字节占位；Root tombstone/anr 用 `su tar` + `TarReader` 解包。

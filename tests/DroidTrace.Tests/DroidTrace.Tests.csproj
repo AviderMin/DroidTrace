@@ -1,10 +1,12 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- 保留简洁断言写法，静音 MSTest 分析器风格建议 -->
+    <NoWarn>$(NoWarn);MSTEST0037;MSTEST0044;MSTEST0032</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

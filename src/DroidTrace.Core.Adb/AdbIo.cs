@@ -28,6 +28,21 @@ internal static class AdbIo
             throw new AdbException($"未知 ADB 状态帧: '{status}'");
     }
 
+    /// <summary>读取 4 字节状态并连同其后的长度前缀消息一起返回（host: 类服务常用）。</summary>
+    public static async Task<(bool Ok, string Message)> ReadStatusMessageAsync(Stream stream, CancellationToken ct)
+    {
+        var buffer = new byte[4];
+        await stream.ReadExactlyAsync(buffer, ct).ConfigureAwait(false);
+        var status = Encoding.ASCII.GetString(buffer);
+        var message = await ReadLengthPrefixedAsync(stream, ct).ConfigureAwait(false);
+        var text = Encoding.UTF8.GetString(message);
+        if (status == "FAIL")
+            return (false, text);
+        if (status != "OKAY")
+            throw new AdbException($"未知 ADB 状态帧: '{status}'");
+        return (true, text);
+    }
+
     /// <summary>读取 4 位十六进制长度 + 对应负载。</summary>
     public static async Task<byte[]> ReadLengthPrefixedAsync(Stream stream, CancellationToken ct)
     {

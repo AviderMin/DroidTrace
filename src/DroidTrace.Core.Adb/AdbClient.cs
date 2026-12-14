@@ -1,15 +1,18 @@
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace DroidTrace.Core.Adb;
 
 /// <summary>
 /// 直连 127.0.0.1:5037 的原生 ADB 协议客户端。所有方法均使用一次性套接字，
-/// 由调用方负责其生命周期（exec-out 返回的流关闭即断连）。
+/// 由调用方负责其生命周期（exec 流关闭即断连）。不调用 adb.exe 子进程。
 /// </summary>
 public sealed class AdbClient
 {
+    private static readonly Regex InetPattern = new(@"inet\s+(\d{1,3}(?:\.\d{1,3}){3})", RegexOptions.Compiled);
+
     private readonly string _host;
     private readonly int _port;
 
@@ -90,14 +93,15 @@ public sealed class AdbClient
         }
     }
 
-    /// <summary>打开到指定 transport 的连接，返回可复用一次服务的低层连接。</summary>
+    /// <summary>打开到指定 transport 的连接（按 transport_id 选择，避免与 serial 冲突）。</summary>
     public async Task<AdbDeviceConnection> OpenTransportAsync(int transportId, CancellationToken ct = default)
     {
         var client = await ConnectAsync(ct).ConfigureAwait(false);
         try
         {
             var stream = client.GetStream();
-            await AdbIo.SendRequestAsync(stream, $"host:transport:{transportId}", ct).ConfigureAwait(false);
+            // 按 transport_id 选择设备必须用 host:transport-id:，host:transport: 会把参数当作序列号。
+            await AdbIo.SendRequestAsync(stream, $"host:transport-id:{transportId}", ct).ConfigureAwait(false);
             await AdbIo.ReadStatusAsync(stream, ct).ConfigureAwait(false);
             return new AdbDeviceConnection(client, stream, transportId);
         }
@@ -115,11 +119,108 @@ public sealed class AdbClient
         return await conn.ShellAsync(command, ct).ConfigureAwait(false);
     }
 
-    /// <summary>在指定 transport 上执行 exec-out 命令，返回二进制流（避免 \r\n 污染）。</summary>
+    /// <summary>在指定 transport 上执行原始输出命令，返回二进制流（exec:，避免 \r\n 污染）。</summary>
     public async Task<Stream> ExecOutAsync(int transportId, string command, CancellationToken ct = default)
     {
         // 不释放 conn：返回的流拥有底层套接字，关闭流时一并断连。
         var conn = await OpenTransportAsync(transportId, ct).ConfigureAwait(false);
-        return await conn.ExecOutAsync(command, ct).ConfigureAwait(false);
+        try
+        {
+            return await conn.ExecOutAsync(command, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // exec 请求本身失败（如服务端 FAIL）时，连接不会被流持有，必须在此释放。
+            await conn.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>在指定 transport 上开启 sync 会话。</summary>
+    public async Task<AdbSyncClient> OpenSyncAsync(int transportId, CancellationToken ct = default)
+    {
+        var conn = await OpenTransportAsync(transportId, ct).ConfigureAwait(false);
+        try
+        {
+            return await conn.StartSyncAsync(ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await conn.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    // ---------------- 无线 ADB 主机协议 ----------------
+
+    /// <summary>无线连接 host:connect:{host}:{port}。</summary>
+    public async Task<AdbConnectResult> ConnectAsync(string host, int port, CancellationToken ct = default)
+    {
+        var (ok, message) = await HostServiceAsync($"host:connect:{FormatHostPort(host, port)}", ct).ConfigureAwait(false);
+        return AdbProtocol.ParseConnectResponse(message, ok);
+    }
+
+    /// <summary>无线断开 host:disconnect:{host}:{port}。</summary>
+    public async Task<AdbConnectResult> DisconnectAsync(string host, int port, CancellationToken ct = default)
+    {
+        var (ok, message) = await HostServiceAsync($"host:disconnect:{FormatHostPort(host, port)}", ct).ConfigureAwait(false);
+        return AdbProtocol.ParseConnectResponse(message, ok);
+    }
+
+    /// <summary>Android 11+ 无线调试配对 host:pair:{code}:{host}:{port}。</summary>
+    public async Task<AdbPairResult> PairAsync(string host, int port, string pairingCode, CancellationToken ct = default)
+    {
+        var (ok, message) = await HostServiceAsync($"host:pair:{pairingCode}:{FormatHostPort(host, port)}", ct).ConfigureAwait(false);
+        return AdbProtocol.ParsePairResponse(message, ok);
+    }
+
+    /// <summary>局域网 mDNS 发现 host:mdns:services。</summary>
+    public async Task<IReadOnlyList<MdnsService>> ListMdnsServicesAsync(CancellationToken ct = default)
+    {
+        var (ok, message) = await HostServiceAsync("host:mdns:services", ct).ConfigureAwait(false);
+        return ok ? AdbProtocol.ParseMdnsServices(message) : Array.Empty<MdnsService>();
+    }
+
+    /// <summary>USB 一键切换无线：先选 transport 再发 tcpip:{port}。</summary>
+    public async Task<AdbConnectResult> EnableTcpIpAsync(int transportId, int port = 5555, CancellationToken ct = default)
+    {
+        await using var conn = await OpenTransportAsync(transportId, ct).ConfigureAwait(false);
+        var message = await conn.ExecServiceTextAsync($"tcpip:{port}", ct).ConfigureAwait(false);
+        var ok = !message.Contains("cannot", StringComparison.OrdinalIgnoreCase)
+                 && !message.Contains("failed", StringComparison.OrdinalIgnoreCase);
+        return new AdbConnectResult(ok ? AdbConnectStatus.Success : AdbConnectStatus.Failed, message.Trim());
+    }
+
+    /// <summary>获取设备局域网 IP（wlan0）。</summary>
+    public async Task<string?> GetDeviceIpAsync(int transportId, CancellationToken ct = default)
+    {
+        try
+        {
+            var text = await ShellAsync(transportId, "ip -f inet addr show wlan0 2>/dev/null", ct).ConfigureAwait(false);
+            var match = InetPattern.Match(text);
+            if (match.Success)
+                return match.Groups[1].Value;
+            var fallback = (await ShellAsync(transportId, "getprop dhcp.wlan0.ipaddress", ct).ConfigureAwait(false)).Trim();
+            return string.IsNullOrWhiteSpace(fallback) ? null : fallback;
+        }
+        catch (AdbException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<(bool Ok, string Message)> HostServiceAsync(string service, CancellationToken ct)
+    {
+        using var client = await ConnectAsync(ct).ConfigureAwait(false);
+        var stream = client.GetStream();
+        await AdbIo.SendRequestAsync(stream, service, ct).ConfigureAwait(false);
+        return await AdbIo.ReadStatusMessageAsync(stream, ct).ConfigureAwait(false);
+    }
+
+    private static string FormatHostPort(string host, int port)
+    {
+        if (host.Contains(':') && !host.StartsWith('['))
+            return $"[{host}]:{port}";
+        return $"{host}:{port}";
     }
 }

@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Formats.Tar;
 using System.Text;
 using DroidTrace.Core.Adb;
 using DroidTrace.Core.Privilege;
@@ -8,8 +10,9 @@ namespace DroidTrace.Core.Capture;
 public sealed record CaptureProgress(string JobId, long BytesWritten);
 
 /// <summary>
-/// 执行 <see cref="CapturePlan"/>：把各来源流经 Channel 管线落盘到工作目录。
-/// exec-out 命令（如 logcat）为持续流，直到取消才结束；一次性命令自然结束。
+/// 执行 <see cref="CapturePlan"/>：把各来源流经 Channel 管线落盘到工作目录，并记录每个任务的
+/// 结构化执行结果。exec 命令（如 logcat）为持续流，直到取消才结束；一次性命令自然结束。
+/// 单个任务失败不拖垮其他任务；失败/空任务不留误导性的 0 字节占位。
 /// </summary>
 public sealed class CaptureRunner
 {
@@ -17,6 +20,7 @@ public sealed class CaptureRunner
     private readonly int _transportId;
     private readonly string _workDir;
     private readonly IShizukuBridge? _bridge;
+    private readonly List<JobResult> _results = new();
 
     public CaptureRunner(AdbClient client, int transportId, string workDir, IShizukuBridge? bridge = null)
     {
@@ -26,12 +30,19 @@ public sealed class CaptureRunner
         _bridge = bridge;
     }
 
+    /// <summary>本次采集各任务的执行结果。</summary>
+    public IReadOnlyList<JobResult> Results
+    {
+        get { lock (_results) return _results.ToArray(); }
+    }
+
     public async Task RunAsync(
         CapturePlan plan,
         IProgress<CaptureProgress>? progress = null,
         CancellationToken ct = default)
     {
-        var tasks = plan.Jobs.Select(job => RunJobAsync(job, progress, ct)).ToArray();
+        lock (_results) _results.Clear();
+        var tasks = plan.Jobs.Select(job => RunJobSafeAsync(job, progress, ct)).ToArray();
         try
         {
             await Task.WhenAll(tasks).ConfigureAwait(false);
@@ -42,41 +53,188 @@ public sealed class CaptureRunner
         }
     }
 
-    private async Task RunJobAsync(CaptureJob job, IProgress<CaptureProgress>? progress, CancellationToken ct)
+    private async Task<JobResult> RunJobSafeAsync(CaptureJob job, IProgress<CaptureProgress>? progress, CancellationToken ct)
     {
-        var targetPath = System.IO.Path.Combine(_workDir, job.RelativePath);
-        await using var writer = new ChannelFileWriter(targetPath);
-        var sink = new StreamSink(writer, job.Id, progress);
-
-        switch (job.Source)
+        JobResult result;
+        try
         {
-            case ExecOutCommand exec:
+            result = await RunJobAsync(job, progress, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            result = new JobResult(job.Id, JobStatus.Failed, 0, 0, ex.Message);
+        }
+        lock (_results) _results.Add(result);
+        return result;
+    }
+
+    private async Task<JobResult> RunJobAsync(CaptureJob job, IProgress<CaptureProgress>? progress, CancellationToken ct)
+    {
+        if (job.Source is ShizukuCall && _bridge is null)
+            return new JobResult(job.Id, JobStatus.Skipped, 0, 0, "未提供 Shizuku 桥接");
+
+        var sw = Stopwatch.StartNew();
+        var targetPath = Path.Combine(_workDir, job.RelativePath);
+        long bytes = 0;
+        var failed = false;
+        string? error = null;
+        ChannelFileWriter? writer = null;
+        StreamSink? sink = null;
+
+        try
+        {
+            if (job.Source is TarExtractCommand tar)
             {
-                var stream = await _client.ExecOutAsync(_transportId, exec.Command, ct).ConfigureAwait(false);
-                await using (stream.ConfigureAwait(false))
-                    await PumpAsync(stream, sink, job.Filter, ct).ConfigureAwait(false);
-                break;
+                bytes = await ExtractTarAsync(tar, ct).ConfigureAwait(false);
             }
-            case ShellCommand shell:
+            else
             {
-                var text = await _client.ShellAsync(_transportId, shell.Command, ct).ConfigureAwait(false);
-                await WriteTextAsync(text, sink, job.Filter, ct).ConfigureAwait(false);
-                break;
+                writer = new ChannelFileWriter(targetPath);
+                sink = new StreamSink(writer, job.Id, progress);
+                switch (job.Source)
+                {
+                    case ExecOutCommand exec:
+                    {
+                        var stream = await _client.ExecOutAsync(_transportId, exec.Command, ct).ConfigureAwait(false);
+                        await using (stream.ConfigureAwait(false))
+                            await PumpAsync(stream, sink, job.Filter, ct).ConfigureAwait(false);
+                        break;
+                    }
+                    case ShellCommand shell:
+                    {
+                        var text = await _client.ShellAsync(_transportId, shell.Command, ct).ConfigureAwait(false);
+                        await WriteTextAsync(text, sink, job.Filter, ct).ConfigureAwait(false);
+                        break;
+                    }
+                    case ShizukuCall call:
+                    {
+                        var stream = await _bridge!.InvokeAsync(call.Method, call.Args, ct).ConfigureAwait(false);
+                        await using (stream.ConfigureAwait(false))
+                            await PumpAsync(stream, sink, job.Filter, ct).ConfigureAwait(false);
+                        break;
+                    }
+                    default:
+                        throw new NotSupportedException($"未知采集来源: {job.Source.GetType().Name}");
+                }
+                await writer.CompleteAsync().ConfigureAwait(false);
             }
-            case ShizukuCall call:
+        }
+        catch (OperationCanceledException)
+        {
+            // 停止信号：保留已落盘的部分
+        }
+        catch (Exception ex)
+        {
+            failed = true;
+            error = ex.Message;
+        }
+        finally
+        {
+            if (writer is not null)
             {
-                if (_bridge is null)
-                    throw new InvalidOperationException($"任务 {job.Id} 需要 Shizuku 桥接，但未提供。");
-                var stream = await _bridge.InvokeAsync(call.Method, call.Args, ct).ConfigureAwait(false);
-                await using (stream.ConfigureAwait(false))
-                    await PumpAsync(stream, sink, job.Filter, ct).ConfigureAwait(false);
-                break;
+                try { await writer.DisposeAsync().ConfigureAwait(false); } catch { /* ignore */ }
             }
-            default:
-                throw new NotSupportedException($"未知采集来源: {job.Source.GetType().Name}");
         }
 
-        await writer.CompleteAsync().ConfigureAwait(false);
+        if (!failed && sink is not null)
+            bytes = sink.Written;
+
+        var status = failed ? JobStatus.Failed : (bytes > 0 ? JobStatus.Succeeded : JobStatus.Empty);
+        sw.Stop();
+
+        // 后处理：失败/空任务不留误导性 0 字节空文件
+        if (job.Source is not TarExtractCommand)
+        {
+            try
+            {
+                if (status == JobStatus.Failed)
+                {
+                    if (File.Exists(targetPath) && new FileInfo(targetPath).Length == 0)
+                        File.Delete(targetPath);
+                }
+                else if (status == JobStatus.Empty)
+                {
+                    var dir = Path.GetDirectoryName(targetPath);
+                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                    await File.WriteAllTextAsync(targetPath,
+                        $"# DroidTrace: 采集为空 (0 bytes)\n{(error is null ? string.Empty : error + "\n")}", ct)
+                        .ConfigureAwait(false);
+                }
+            }
+            catch { /* 后处理失败不影响结果 */ }
+        }
+
+        return new JobResult(job.Id, status, bytes, sw.ElapsedMilliseconds, error);
+    }
+
+    /// <summary>Root 专属目录：exec-out 执行 su tar 流，PC 端用 TarReader 解包到工作目录。</summary>
+    private async Task<long> ExtractTarAsync(TarExtractCommand tar, CancellationToken ct)
+    {
+        var dir = Path.Combine(_workDir, tar.ExtractDir);
+        Directory.CreateDirectory(dir);
+        long total = 0;
+
+        try
+        {
+            var command = $"su -c \"cd {tar.DeviceDir} && tar -cf - .\"";
+            var stream = await _client.ExecOutAsync(_transportId, command, ct).ConfigureAwait(false);
+            await using (stream.ConfigureAwait(false))
+            {
+                using var reader = new TarReader(stream, leaveOpen: false);
+                TarEntry? entry;
+                while ((entry = await reader.GetNextEntryAsync(cancellationToken: ct).ConfigureAwait(false)) is not null)
+                {
+                    if (entry.EntryType == TarEntryType.Directory)
+                        continue;
+                    var name = Path.GetFileName(entry.Name);
+                    if (string.IsNullOrEmpty(name) || name is "." or "..")
+                        continue;
+                    var dest = Path.Combine(dir, name);
+                    await using var fs = File.Create(dest);
+                    if (entry.DataStream is not null)
+                        await entry.DataStream.CopyToAsync(fs, ct).ConfigureAwait(false);
+                    total += fs.Length;
+                }
+            }
+        }
+        catch (Exception) when (total == 0)
+        {
+            // 设备无 tar 时降级为逐文件拉取（单文件，禁止 cat 混拼）
+            total = await FallbackExtractAsync(tar, dir, ct).ConfigureAwait(false);
+        }
+
+        if (total == 0)
+            throw new AdbException($"tar 提取失败或为空: {tar.DeviceDir}");
+        return total;
+    }
+
+    private async Task<long> FallbackExtractAsync(TarExtractCommand tar, string dir, CancellationToken ct)
+    {
+        long total = 0;
+        try
+        {
+            var list = await _client.ShellAsync(_transportId, $"su -c \"ls -1 {tar.DeviceDir}\"", ct).ConfigureAwait(false);
+            foreach (var raw in list.Split('\n'))
+            {
+                var name = raw.Trim();
+                if (name.Length == 0 || name.Contains('/') || name.StartsWith('.'))
+                    continue;
+                try
+                {
+                    var stream = await _client.ExecOutAsync(_transportId, $"su -c \"cat {tar.DeviceDir}/{name}\"", ct).ConfigureAwait(false);
+                    var dest = Path.Combine(dir, name);
+                    await using (stream.ConfigureAwait(false))
+                    {
+                        await using var fs = File.Create(dest);
+                        await stream.CopyToAsync(fs, ct).ConfigureAwait(false);
+                        total += fs.Length;
+                    }
+                }
+                catch { /* 单文件失败忽略 */ }
+            }
+        }
+        catch { /* 目录不可读 */ }
+        return total;
     }
 
     private static async Task PumpAsync(Stream source, StreamSink sink, CaptureFilter filter, CancellationToken ct)
@@ -90,7 +248,6 @@ public sealed class CaptureRunner
             return;
         }
 
-        // 过滤模式按行读取
         using var reader = new StreamReader(source, Encoding.UTF8, false, 16 * 1024, leaveOpen: true);
         while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
         {
@@ -137,6 +294,8 @@ internal sealed class StreamSink
         _jobId = jobId;
         _progress = progress;
     }
+
+    public long Written => _written;
 
     public async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
     {

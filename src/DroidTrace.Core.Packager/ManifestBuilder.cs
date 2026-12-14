@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using DroidTrace.Core.Capture;
 using DroidTrace.Core.Privilege;
 
 namespace DroidTrace.Core.Packager;
@@ -19,6 +20,7 @@ public sealed record CaptureManifest
     public DateTimeOffset StartedAt { get; init; }
     public DateTimeOffset StoppedAt { get; init; }
     public IReadOnlyList<string> Capabilities { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<JobResult> Jobs { get; init; } = Array.Empty<JobResult>();
     public IReadOnlyList<ManifestFile> Files { get; init; } = Array.Empty<ManifestFile>();
 }
 
@@ -30,6 +32,7 @@ public static class ManifestBuilder
         WriteIndented = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        Converters = { new JsonStringEnumConverter() },
     };
 
     public static CaptureManifest Build(
@@ -38,7 +41,8 @@ public static class ManifestBuilder
         DateTimeOffset startedAt,
         DateTimeOffset stoppedAt,
         IEnumerable<Capability> capabilities,
-        IEnumerable<ManifestFile> files)
+        IEnumerable<ManifestFile> files,
+        IEnumerable<JobResult>? jobs = null)
     {
         return new CaptureManifest
         {
@@ -47,6 +51,7 @@ public static class ManifestBuilder
             StartedAt = startedAt,
             StoppedAt = stoppedAt,
             Capabilities = capabilities.Select(c => c.ToString()).ToArray(),
+            Jobs = jobs?.ToArray() ?? Array.Empty<JobResult>(),
             Files = files.ToArray(),
         };
     }

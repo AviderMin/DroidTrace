@@ -27,11 +27,17 @@ public enum CaptureFilter
 /// <summary>采集数据来源。</summary>
 public abstract record CaptureSource;
 
-/// <summary>exec-out 二进制命令（推荐，避免 \r\n 污染）。</summary>
+/// <summary>exec-out 二进制命令（推荐，避免 \r\n 污染；设备端实际服务为 exec:）。</summary>
 public sealed record ExecOutCommand(string Command) : CaptureSource;
 
 /// <summary>shell 文本命令（多命令用 ; 连接）。</summary>
 public sealed record ShellCommand(string Command) : CaptureSource;
+
+/// <summary>
+/// Root 专属目录整包拉取：exec-out 执行 `su -c "cd {DeviceDir} && tar -cf - ."` 流式输出，
+/// PC 端用 System.Formats.Tar.TarReader 解包到工作目录的 ExtractDir 下。
+/// </summary>
+public sealed record TarExtractCommand(string DeviceDir, string ExtractDir) : CaptureSource;
 
 /// <summary>经 Shizuku Companion 桥接的 RPC 调用。</summary>
 public sealed record ShizukuCall(string Method, IReadOnlyDictionary<string, string>? Args = null) : CaptureSource;

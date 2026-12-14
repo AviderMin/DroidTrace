@@ -27,6 +27,7 @@ public sealed record CaptureSummary
     public int AnomalyCount { get; init; }
     public IReadOnlyList<string> DetectedCrashes { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> Files { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<JobResult> JobResults { get; init; } = Array.Empty<JobResult>();
 }
 
 /// <summary>人类可读的 summary.md 生成器。</summary>
@@ -60,6 +61,8 @@ public static class SummaryBuilder
         if (!string.IsNullOrWhiteSpace(s.UserNote))
             sb.AppendLine($"- 用户备注：{s.UserNote}");
         sb.AppendLine();
+
+        AppendJobStatusTable(sb, s.JobResults);
 
         sb.AppendLine("## 复现打点 (Timeline Markers)");
         sb.AppendLine();
@@ -95,5 +98,23 @@ public static class SummaryBuilder
             sb.AppendLine($"- `{file}`");
 
         return sb.ToString();
+    }
+
+    private static void AppendJobStatusTable(StringBuilder sb, IReadOnlyList<JobResult> jobs)
+    {
+        if (jobs.Count == 0)
+            return;
+
+        sb.AppendLine("## 采集项执行状态");
+        sb.AppendLine();
+        sb.AppendLine("| 采集项 | 状态 | 字节 | 耗时(ms) | 错误 |");
+        sb.AppendLine("| --- | --- | --- | --- | --- |");
+        foreach (var job in jobs.OrderBy(j => j.JobId))
+        {
+            var error = (job.ErrorMessage ?? string.Empty).Replace("|", "\\|");
+            if (error.Length > 80) error = error[..80] + "…";
+            sb.AppendLine($"| {job.JobId} | {job.Status} | {job.BytesWritten} | {job.DurationMs} | {error} |");
+        }
+        sb.AppendLine();
     }
 }

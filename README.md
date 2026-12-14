@@ -70,4 +70,16 @@ $env:DROIDTRACE_ADB = "D:\Applications\Android-SDK\platform-tools\adb.exe"
 - 多设备 `DeviceSessionContext` 编排、进程/残留清理钩子的 UI 接线。
 - 界面绑定真实设备发现/采集进度、日志虚拟化列表与 SwapChainPanel 宿主、F9 全局快捷键。
 
+## Sprint 1 更新（已真机验证）
+
+- **transport_id 精确路由**：统一 `host:transport-id:<id>`（修正原 `host:transport:<id>` 被当作序列号的缺陷）。
+- **`exec:` 修复**：设备端原始输出服务为 `exec:`（exec-out 的客户端映射），修复后 logcat 等二进制采集恢复。
+- **原生 ADB `sync`**：新增 `AdbSyncClient`（SEND 分片≤64KB / RECV / LIST），`ScrcpyServerManager` 推送改走 sync，不再调用 `adb push`。
+- **无线 ADB**：`AdbClient` 新增 `ConnectAsync`/`DisconnectAsync`/`PairAsync`/`ListMdnsServicesAsync`/`EnableTcpIpAsync`/`GetDeviceIpAsync`，返回结构化结果；`AdbDevice` 新增 `AdbTransportType`（USB/无线 TCP/无线 TLS）自动识别。
+- **多设备会话隔离**：新增 `DeviceSessionManager`/`DeviceSessionContext`（transport_id 主键、`ro.serialno` 聚合、USB 优先、独立 CTS/工作目录/清理钩子、断线重连）。
+- **可观测性**：`CaptureRunner` 记录每任务 `JobResult`（Succeeded/Failed/Skipped/Empty、字节、耗时、错误），写入 `summary.md` 状态表与 `manifest.json`；失败/空任务不留误导性 0 字节文件。
+- **Root 目录拉取**：tombstone/anr 走 `su -c tar` 流 + `System.Formats.Tar.TarReader` 解包，无 tar 时逐文件降级。
+
+> 真机冒烟（Xiaomi 22021211RC，无线 ADB）：sync 推/拉 734514B 一致；采集 logcat_all 21.7MB、logcat_radio 20.7MB、dumpsys 1.0MB 等，产出 6.5MB ZIP，`summary.md` 含采集状态表。
+
 详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。

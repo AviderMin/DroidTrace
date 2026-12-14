@@ -36,14 +36,14 @@ public sealed class AdbSuProvider : ICaptureProvider
             jobs.Add(new CaptureJob("last_kmsg", CaptureKind.KernelLog, "logs/last_kmsg.txt",
                 new ShellCommand("su -c 'cat /proc/last_kmsg 2>/dev/null'")));
 
+        // tombstone / anr 为多文件目录：走 su tar 流 + PC 端 TarReader 解包（设备无 tar 时逐文件降级）。
         if (capabilities.Has(Capability.Tombstones))
-            // shortcut: 首次实现把全部 tombstone 合并为单个文本；需要逐文件还原时可升级为遍历目录。
-            jobs.Add(new CaptureJob("tombstones", CaptureKind.Tombstones, "dumps/tombstones/tombstones.txt",
-                new ShellCommand("su -c 'ls -l /data/tombstones; echo ---; cat /data/tombstones/* 2>/dev/null'")));
+            jobs.Add(new CaptureJob("tombstones", CaptureKind.Tombstones, "dumps/tombstones",
+                new TarExtractCommand("/data/tombstones", "dumps/tombstones")));
 
         if (capabilities.Has(Capability.AnrTraces))
-            jobs.Add(new CaptureJob("anr", CaptureKind.Anr, "dumps/anr/traces.txt",
-                new ShellCommand("su -c 'cat /data/anr/traces.txt 2>/dev/null'")));
+            jobs.Add(new CaptureJob("anr", CaptureKind.Anr, "dumps/anr",
+                new TarExtractCommand("/data/anr", "dumps/anr")));
 
         return new CapturePlan(jobs);
     }
