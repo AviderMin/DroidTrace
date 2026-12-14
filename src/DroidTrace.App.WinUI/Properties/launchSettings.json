@@ -1,0 +1,14 @@
+{
+  "profiles": {
+    "DroidTrace.App.WinUI (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "DroidTrace.App.WinUI (Unpackaged)": {
+      "commandName": "Project"
+    },
+    "DroidTrace.App.WinUI (Unpackaged, Devtools)": {
+      "commandName": "Project",
+      "commandLineArgs": "--devtools"
+    }
+  }
+}

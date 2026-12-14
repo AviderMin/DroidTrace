@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/DroidTrace.App.WinUI/DroidTrace.App.WinUI.csproj" />
+    <Project Path="src/DroidTrace.Core.Adb/DroidTrace.Core.Adb.csproj" />
+    <Project Path="src/DroidTrace.Core.Capture/DroidTrace.Core.Capture.csproj" />
+    <Project Path="src/DroidTrace.Core.Packager/DroidTrace.Core.Packager.csproj" />
+    <Project Path="src/DroidTrace.Core.Privilege/DroidTrace.Core.Privilege.csproj" />
+    <Project Path="src/DroidTrace.Core.Scrcpy/DroidTrace.Core.Scrcpy.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DroidTrace.Tests/DroidTrace.Tests.csproj" />
+  </Folder>
+</Solution>

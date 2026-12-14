@@ -1,0 +1,63 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using DroidTrace.Core.Privilege;
+
+namespace DroidTrace.Core.Packager;
+
+/// <summary>归档内单个文件的结构化元数据。</summary>
+public sealed record ManifestFile(string Path, long SizeBytes, string Sha256);
+
+/// <summary>manifest.json 的根结构（便于配套工具 / CI 解析）。</summary>
+public sealed record CaptureManifest
+{
+    public int SchemaVersion { get; init; } = 1;
+    public string ToolName { get; init; } = "DroidTrace";
+    public string AppVersion { get; init; } = "0.1.0";
+    public DeviceSummary? Device { get; init; }
+    public string Mode { get; init; } = "ADB";
+    public DateTimeOffset StartedAt { get; init; }
+    public DateTimeOffset StoppedAt { get; init; }
+    public IReadOnlyList<string> Capabilities { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<ManifestFile> Files { get; init; } = Array.Empty<ManifestFile>();
+}
+
+/// <summary>manifest.json 构建与序列化。</summary>
+public static class ManifestBuilder
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    public static CaptureManifest Build(
+        DeviceSummary? device,
+        CaptureMode mode,
+        DateTimeOffset startedAt,
+        DateTimeOffset stoppedAt,
+        IEnumerable<Capability> capabilities,
+        IEnumerable<ManifestFile> files)
+    {
+        return new CaptureManifest
+        {
+            Device = device,
+            Mode = mode.Badge(),
+            StartedAt = startedAt,
+            StoppedAt = stoppedAt,
+            Capabilities = capabilities.Select(c => c.ToString()).ToArray(),
+            Files = files.ToArray(),
+        };
+    }
+
+    /// <summary>为磁盘文件计算大小与 SHA256（流式，不整体载入内存）。</summary>
+    public static async Task<ManifestFile> DescribeFileAsync(string relativePath, string fullPath, CancellationToken ct = default)
+    {
+        await using var stream = File.OpenRead(fullPath);
+        var hash = await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false);
+        return new ManifestFile(relativePath.Replace('\\', '/'), stream.Length, Convert.ToHexString(hash).ToLowerInvariant());
+    }
+
+    public static string Serialize(CaptureManifest manifest) => JsonSerializer.Serialize(manifest, JsonOptions);
+}

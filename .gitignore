@@ -1,0 +1,13 @@
+## .NET build output
+bin/
+obj/
+*.user
+*.suo
+.vs/
+artifacts/
+TestResults/
+
+## Local runtime artifacts
+*.zip
+*.mp4
+.droidtrace/

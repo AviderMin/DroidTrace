@@ -1,0 +1,54 @@
+namespace DroidTrace.Core.Scrcpy;
+
+/// <summary>投屏/录屏参数，默认 1080p 平衡画质与包体体积。</summary>
+public sealed record ScrcpyOptions
+{
+    public int MaxSize { get; init; } = 1080;
+    public int VideoBitRate { get; init; } = 8_000_000;
+    public int MaxFps { get; init; } = 60;
+    public string VideoCodec { get; init; } = "h264";
+    public bool Audio { get; init; }
+    public bool Control { get; init; } = true;
+    public bool NoDisplay { get; init; }
+
+    /// <summary>720p 省流预设。</summary>
+    public static ScrcpyOptions Balanced720 { get; } = new() { MaxSize = 720, VideoBitRate = 4_000_000, MaxFps = 30 };
+
+    /// <summary>1080p 清晰预设。</summary>
+    public static ScrcpyOptions Crisp1080 { get; } = new() { MaxSize = 1080, VideoBitRate = 8_000_000, MaxFps = 60 };
+}
+
+/// <summary>构造 scrcpy-server 的启动参数与完整启动命令。</summary>
+public static class ScrcpyArgs
+{
+    /// <summary>与随附 scrcpy-server 二进制对应的协议版本。</summary>
+    public const string ServerVersion = "5.1";
+
+    public const string RemoteServerPath = "/data/local/tmp/scrcpy-server";
+    public const string ServerMainClass = "com.genymobile.scrcpy.Server";
+
+    /// <summary>构造 scrcpy 5.x 服务器参数（key=value 形式）。</summary>
+    public static IReadOnlyList<string> BuildServerArgs(ScrcpyOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return new[]
+        {
+            "log_level=info",
+            $"max_size={options.MaxSize}",
+            $"video_bitrate={options.VideoBitRate}",
+            $"max_fps={options.MaxFps}",
+            $"video_codec={options.VideoCodec}",
+            $"audio={(options.Audio ? "true" : "false")}",
+            $"control={(options.Control ? "true" : "false")}",
+            $"tunnel_forward=true",
+            $"cleanup=true",
+        };
+    }
+
+    /// <summary>构造设备端完整启动命令：CLASSPATH=... app_process / com.genymobile.scrcpy.Server 5.1 ...</summary>
+    public static string BuildLaunchCommand(ScrcpyOptions options)
+    {
+        var args = string.Join(' ', BuildServerArgs(options));
+        return $"CLASSPATH={RemoteServerPath} app_process / {ServerMainClass} {ServerVersion} {args}";
+    }
+}

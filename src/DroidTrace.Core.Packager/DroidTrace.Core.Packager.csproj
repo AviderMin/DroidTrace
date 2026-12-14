@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>DroidTrace.Core.Packager</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\DroidTrace.Core.Adb\DroidTrace.Core.Adb.csproj" />
+    <ProjectReference Include="..\DroidTrace.Core.Capture\DroidTrace.Core.Capture.csproj" />
+    <ProjectReference Include="..\DroidTrace.Core.Privilege\DroidTrace.Core.Privilege.csproj" />
+  </ItemGroup>
+</Project>

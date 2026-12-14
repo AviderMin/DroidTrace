@@ -1,0 +1,53 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+
+namespace DroidTrace.Core.Capture;
+
+/// <summary>解析 logcat -v threadtime 行。仅用于 UI 预览与异常扫描，原始行始终落盘。</summary>
+public static class LogcatParser
+{
+    private static readonly Regex ThreadTime = new(
+        @"^(?<mon>\d{2})-(?<day>\d{2})\s+(?<h>\d{2}):(?<m>\d{2}):(?<s>\d{2})\.(?<ms>\d+)\s+" +
+        @"(?<pid>\d+)\s+(?<tid>\d+)\s+(?<lvl>[VDIWEFAS])\s+(?<tag>.*?)\s*:\s(?<msg>.*)$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    public static LogEntry? ParseThreadTime(string line, int? year = null)
+    {
+        if (string.IsNullOrEmpty(line))
+            return null;
+        var match = ThreadTime.Match(line);
+        if (!match.Success)
+            return null;
+
+        var g = match.Groups;
+        var y = year ?? DateTimeOffset.Now.Year;
+        var msText = g["ms"].Value;
+        var ms = int.Parse(msText.Length >= 3 ? msText[..3] : msText.PadRight(3, '0'), CultureInfo.InvariantCulture);
+
+        DateTimeOffset ts;
+        try
+        {
+            var dt = new DateTime(y,
+                int.Parse(g["mon"].Value, CultureInfo.InvariantCulture),
+                int.Parse(g["day"].Value, CultureInfo.InvariantCulture),
+                int.Parse(g["h"].Value, CultureInfo.InvariantCulture),
+                int.Parse(g["m"].Value, CultureInfo.InvariantCulture),
+                int.Parse(g["s"].Value, CultureInfo.InvariantCulture),
+                ms, DateTimeKind.Local);
+            ts = new DateTimeOffset(dt);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+
+        return new LogEntry(
+            ts,
+            int.Parse(g["pid"].Value, CultureInfo.InvariantCulture),
+            int.Parse(g["tid"].Value, CultureInfo.InvariantCulture),
+            g["lvl"].Value,
+            g["tag"].Value.Trim(),
+            g["msg"].Value,
+            line);
+    }
+}

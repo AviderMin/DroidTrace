@@ -1,0 +1,99 @@
+using System.Text;
+using DroidTrace.Core.Capture;
+using DroidTrace.Core.Privilege;
+
+namespace DroidTrace.Core.Packager;
+
+/// <summary>设备与 ROM 基础信息。</summary>
+public sealed record DeviceSummary(
+    string Model,
+    string Manufacturer,
+    string AndroidVersion,
+    int SdkInt,
+    string RomBuild,
+    string KernelVersion,
+    string SerialNo);
+
+/// <summary>生成 summary.md 所需的全部输入。</summary>
+public sealed record CaptureSummary
+{
+    public required string Title { get; init; }
+    public required CaptureMode Mode { get; init; }
+    public required DeviceSummary Device { get; init; }
+    public DateTimeOffset StartedAt { get; init; }
+    public DateTimeOffset StoppedAt { get; init; }
+    public string? UserNote { get; init; }
+    public IReadOnlyList<TimelineMarker> Markers { get; init; } = Array.Empty<TimelineMarker>();
+    public int AnomalyCount { get; init; }
+    public IReadOnlyList<string> DetectedCrashes { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> Files { get; init; } = Array.Empty<string>();
+}
+
+/// <summary>人类可读的 summary.md 生成器。</summary>
+public static class SummaryBuilder
+{
+    public static string Build(CaptureSummary s)
+    {
+        ArgumentNullException.ThrowIfNull(s);
+        var sb = new StringBuilder();
+        sb.AppendLine($"# {s.Title}");
+        sb.AppendLine();
+        sb.AppendLine($"> DroidTrace 诊断报告 · 抓取模式 **{s.Mode.Badge()}**");
+        sb.AppendLine();
+
+        sb.AppendLine("## 设备信息");
+        sb.AppendLine();
+        sb.AppendLine("| 项 | 值 |");
+        sb.AppendLine("| --- | --- |");
+        sb.AppendLine($"| 机型 | {s.Device.Manufacturer} {s.Device.Model} |");
+        sb.AppendLine($"| Android 版本 | {s.Device.AndroidVersion} (SDK {s.Device.SdkInt}) |");
+        sb.AppendLine($"| ROM / Build | {s.Device.RomBuild} |");
+        sb.AppendLine($"| 内核 | {s.Device.KernelVersion} |");
+        sb.AppendLine($"| 序列号 | {s.Device.SerialNo} |");
+        sb.AppendLine();
+
+        sb.AppendLine("## 抓取时间轴");
+        sb.AppendLine();
+        sb.AppendLine($"- 开始：{s.StartedAt:yyyy-MM-dd HH:mm:ss zzz}");
+        sb.AppendLine($"- 结束：{s.StoppedAt:yyyy-MM-dd HH:mm:ss zzz}");
+        sb.AppendLine($"- 时长：{(s.StoppedAt - s.StartedAt).TotalSeconds:F1}s");
+        if (!string.IsNullOrWhiteSpace(s.UserNote))
+            sb.AppendLine($"- 用户备注：{s.UserNote}");
+        sb.AppendLine();
+
+        sb.AppendLine("## 复现打点 (Timeline Markers)");
+        sb.AppendLine();
+        if (s.Markers.Count == 0)
+        {
+            sb.AppendLine("_本次未打点。_");
+        }
+        else
+        {
+            foreach (var m in s.Markers.OrderBy(m => m.Elapsed))
+            {
+                var stamp = m.Elapsed.ToString(@"mm\:ss");
+                var shot = m.ScreenshotPath is null ? string.Empty : $"（截图：{m.ScreenshotPath}）";
+                sb.AppendLine($"- `{stamp}` {m.Label}{shot}");
+            }
+        }
+        sb.AppendLine();
+
+        sb.AppendLine("## 自动检测到的异常");
+        sb.AppendLine();
+        sb.AppendLine($"- 异常命中总数：{s.AnomalyCount}");
+        if (s.DetectedCrashes.Count > 0)
+        {
+            sb.AppendLine("- 崩溃摘要：");
+            foreach (var crash in s.DetectedCrashes.Take(20))
+                sb.AppendLine($"  - `{crash}`");
+        }
+        sb.AppendLine();
+
+        sb.AppendLine("## 归档内容");
+        sb.AppendLine();
+        foreach (var file in s.Files.OrderBy(f => f))
+            sb.AppendLine($"- `{file}`");
+
+        return sb.ToString();
+    }
+}
