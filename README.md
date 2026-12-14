@@ -83,3 +83,10 @@ $env:DROIDTRACE_ADB = "D:\Applications\Android-SDK\platform-tools\adb.exe"
 > 真机冒烟（Xiaomi 22021211RC，无线 ADB）：sync 推/拉 734514B 一致；采集 logcat_all 21.7MB、logcat_radio 20.7MB、dumpsys 1.0MB 等，产出 6.5MB ZIP，`summary.md` 含采集状态表。
 
 详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+## 运行（双模式启动，Sprint 2.5）
+
+- 默认（非打包 · 自包含）：`dotnet run --project src/DroidTrace.App.WinUI`
+- 非打包 · 框架依赖（本机已验证可启动窗口，需已安装 Windows App Runtime）：
+  `dotnet run --project src/DroidTrace.App.WinUI -p:DroidTraceSelfContained=false`
+- MSIX 打包构建：`dotnet build src/DroidTrace.App.WinUI -p:DroidTracePackaged=true`

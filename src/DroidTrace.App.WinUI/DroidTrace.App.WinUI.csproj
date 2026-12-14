@@ -1,22 +1,42 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <!-- 双模式开关：
+         默认非打包（dotnet run 直启）；-p:DroidTracePackaged=true 恢复 MSIX。
+         非打包下可再选自包含（默认 true）或框架依赖：-p:DroidTraceSelfContained=false。 -->
+    <DroidTracePackaged Condition="'$(DroidTracePackaged)' == ''">false</DroidTracePackaged>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <RootNamespace>DroidTrace.App.WinUI</RootNamespace>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon Condition="Exists('Assets\AppIcon.ico')">Assets\AppIcon.ico</ApplicationIcon>
-    <Platforms>x86;x64;ARM64</Platforms>
-    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant())</RuntimeIdentifier>
+    <Platforms>x64;x86;ARM64</Platforms>
     <PublishProfile Condition="Exists('Properties\PublishProfiles\win-$(Platform).pubxml')">win-$(Platform).pubxml</PublishProfile>
     <UseWinUI>true</UseWinUI>
     <WinUISDKReferences>false</WinUISDKReferences>
-    <EnableMsixTooling>true</EnableMsixTooling>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <!-- 自定义日志级别/状态芯片使用固定语义色，属有意设计，抑制主题硬编码色建议 -->
     <NoWarn>$(NoWarn);REACTOR_THEME_001</NoWarn>
+  </PropertyGroup>
+
+  <!-- 默认：非打包（无需 MSIX 注册，dotnet run 直接启动） -->
+  <PropertyGroup Condition="'$(DroidTracePackaged)' != 'true'">
+    <DroidTraceSelfContained Condition="'$(DroidTraceSelfContained)' == ''">true</DroidTraceSelfContained>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>$(DroidTraceSelfContained)</WindowsAppSDKSelfContained>
+    <WindowsAppSdkUndockedRegFreeWinRTInitialize Condition="'$(DroidTraceSelfContained)' == 'true'">true</WindowsAppSdkUndockedRegFreeWinRTInitialize>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <EnableMsixTooling>true</EnableMsixTooling>
+  </PropertyGroup>
+
+  <!-- 打包模式：保留单项目 MSIX 打包能力 -->
+  <PropertyGroup Condition="'$(DroidTracePackaged)' == 'true'">
+    <WindowsPackageType>MSIX</WindowsPackageType>
+    <WindowsAppSDKSelfContained>false</WindowsAppSDKSelfContained>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
   </PropertyGroup>
 
   <ItemGroup>
@@ -31,15 +51,10 @@
     <Content Include="Assets\Wide310x150Logo.scale-200.png" />
   </ItemGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(ApplicationManifest)' != ''">
     <Manifest Include="$(ApplicationManifest)" />
   </ItemGroup>
 
-  <!--
-    Defining the "Msix" ProjectCapability here allows the Single-project MSIX Packaging
-    Tools extension to be activated for this project even if the Windows App SDK Nuget
-    package has not yet been restored.
-  -->
   <ItemGroup Condition="'$(DisableMsixProjectCapabilityAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true'">
     <ProjectCapability Include="Msix"/>
   </ItemGroup>
@@ -47,12 +62,6 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="*" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="*" />
-    <!--
-      Microsoft.Windows.SDK.BuildTools.WinApp adds first-class support for
-      `dotnet run` on packaged apps: it hooks the .NET CLI Run target to
-      register a debug identity via the winapp CLI and launch the app with
-      package identity (AUMID).
-    -->
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools.WinApp" Version="*" />
     <PackageReference Include="Microsoft.UI.Reactor" Version="0.1.0-preview.16" />
   </ItemGroup>
@@ -65,28 +74,15 @@
     <ProjectReference Include="..\DroidTrace.Core.Packager\DroidTrace.Core.Packager.csproj" />
   </ItemGroup>
 
-  <!--
-    Debug-only: enable the Reactor devtools surface so the devtools F5 profile
-    (in Properties/launchSettings.json) lights up the devtools menu. Release /
-    Publish builds drop the package and the host-config switch so the trim / AOT
-    analyzers stay happy. To enable devtools in Release too, move these into the
-    unconditioned ItemGroup above.
-  -->
   <ItemGroup Condition="'$(Configuration)' == 'Debug'">
     <PackageReference Include="Microsoft.UI.Reactor.Devtools" Version="0.1.0-preview.16" />
     <RuntimeHostConfigurationOption Include="Reactor.DevtoolsSupport" Value="true" Trim="true" />
   </ItemGroup>
 
-  <!--
-    Defining the "HasPackageAndPublishMenuAddedByProject" property here allows the Solution
-    Explorer "Package and Publish" context menu entry to be enabled for this project even if
-    the Windows App SDK Nuget package has not yet been restored.
-  -->
   <PropertyGroup Condition="'$(DisableHasPackageAndPublishMenuAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true'">
     <HasPackageAndPublishMenu>true</HasPackageAndPublishMenu>
   </PropertyGroup>
 
-  <!-- Publish Properties -->
   <PropertyGroup>
     <PublishReadyToRun Condition="'$(Configuration)' == 'Debug'">False</PublishReadyToRun>
     <PublishReadyToRun Condition="'$(Configuration)' != 'Debug'">True</PublishReadyToRun>
