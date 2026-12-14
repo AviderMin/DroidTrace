@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using DroidTrace.App.WinUI.State;
 using DroidTrace.Core.Adb;
 using DroidTrace.Core.Capture;
@@ -9,6 +10,8 @@ namespace DroidTrace.App.WinUI.Services;
 /// <summary>单个设备的活跃采集上下文。</summary>
 public sealed class ActiveCapture
 {
+    private int _anomalyCount;
+
     public required int TransportId { get; init; }
     public required DeviceSessionContext Session { get; init; }
     public required CaptureCapabilities Caps { get; init; }
@@ -17,21 +20,26 @@ public sealed class ActiveCapture
     public required Task RunTask { get; init; }
     public required DateTimeOffset StartedAt { get; init; }
     public required string WorkDir { get; init; }
-    public required string LogFile { get; init; }
     public required TimelineMarkerManager Markers { get; init; }
     public AnomalyWatcher Anomaly { get; } = new();
-    public readonly object FileSync = new();
-    public long LogOffset;
-    public long Bytes;
-    public int AnomalyCount;
+    public ConcurrentDictionary<string, long> JobBytes { get; init; } = new();
+
+    public long TotalBytes => JobBytes.Values.Sum();
+    public int AnomalyCount => Volatile.Read(ref _anomalyCount);
+    public void AddAnomalies(int delta) => Interlocked.Add(ref _anomalyCount, delta);
 }
 
 /// <summary>
-/// 采集协调器：负责启动 <see cref="CaptureRunner"/>、应用预设、停止后构建 summary/manifest 并调用
+/// 采集协调器：负责启动 <see cref="CaptureRunner"/>、实时统计各任务字节数、停止后构建 summary/manifest 并调用
 /// <see cref="ZipPackager"/> 产出 ZIP。
 /// </summary>
 public sealed class CaptureCoordinator
 {
+    private sealed class ProgressAdapter(Action<CaptureProgress> onReport) : IProgress<CaptureProgress>
+    {
+        public void Report(CaptureProgress value) => onReport(value);
+    }
+
     private readonly AdbClient _adb;
 
     public CaptureCoordinator(AdbClient adb) => _adb = adb;
@@ -52,10 +60,11 @@ public sealed class CaptureCoordinator
         var plan = CapturePresetFilter.Apply(provider.BuildPlan(caps), preset);
 
         Directory.CreateDirectory(workDir);
-        var logFile = Path.Combine(workDir, "logs", "logcat_all.txt");
         var runner = new CaptureRunner(_adb, session.TransportId, workDir);
         var cts = CancellationTokenSource.CreateLinkedTokenSource(outer);
-        var runTask = runner.RunAsync(plan, null, cts.Token);
+        var jobBytes = new ConcurrentDictionary<string, long>();
+        var progress = new ProgressAdapter(p => jobBytes[p.JobId] = p.BytesWritten);
+        var runTask = runner.RunAsync(plan, progress, cts.Token);
 
         return new ActiveCapture
         {
@@ -67,12 +76,12 @@ public sealed class CaptureCoordinator
             RunTask = runTask,
             StartedAt = DateTimeOffset.Now,
             WorkDir = workDir,
-            LogFile = logFile,
             Markers = new TimelineMarkerManager(DateTimeOffset.Now, 0),
+            JobBytes = jobBytes,
         };
     }
 
-    public async Task<ExportVm> StopAsync(ActiveCapture cap, bool redact, CancellationToken ct = default)
+    public async Task<ExportVm> StopAsync(ActiveCapture cap, bool redact, string? exportDir = null, CancellationToken ct = default)
     {
         try { cap.Cts.Cancel(); } catch { }
         try { await cap.RunTask.ConfigureAwait(false); } catch (OperationCanceledException) { } catch { }
@@ -124,7 +133,9 @@ public sealed class CaptureCoordinator
 
         var summaryMd = SummaryBuilder.Build(summary);
         var options = redact ? new RedactionOptions(Literals: new[] { serialNo }) : RedactionOptions.None;
-        var zipPath = Path.Combine(Path.GetTempPath(), $"DroidTrace_{DateTime.Now:yyyyMMdd_HHmmss}.zip");
+        var outDir = string.IsNullOrWhiteSpace(exportDir) ? Path.GetTempPath() : exportDir;
+        Directory.CreateDirectory(outDir);
+        var zipPath = Path.Combine(outDir, $"DroidTrace_{DateTime.Now:yyyyMMdd_HHmmss}.zip");
         var zip = await new ZipPackager(options).PackageAsync(cap.WorkDir, zipPath, new Dictionary<string, string>
         {
             ["summary.md"] = summaryMd,

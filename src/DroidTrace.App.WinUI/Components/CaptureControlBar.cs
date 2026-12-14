@@ -3,7 +3,7 @@ using DroidTrace.Core.Capture;
 
 namespace DroidTrace.App.WinUI.Components;
 
-/// <summary>底部悬浮控制栏：启停主按钮、实时遥测与崩溃跳转、场景预设、脱敏与 F9 打点。</summary>
+/// <summary>底部悬浮控制栏：启停主按钮、实时遥测与崩溃跳转、严格垂直居中对齐的预设/脱敏/打点。</summary>
 public static class CaptureControlBar
 {
     private static readonly string[] Presets = ["最大能力全量", "应用闪退精简", "系统底层排查"];
@@ -113,26 +113,48 @@ public static class CaptureControlBar
         };
 
         var markerLabel = s.MarkerCount > 0 ? $"打点 F9 ({s.MarkerCount})" : "打点 F9";
-        var rightControls = HStack(12,
+        var rightControls = Grid(
+            columns: [GridSize.Auto, GridSize.Auto, GridSize.Auto],
+            rows: [GridSize.Auto],
             ComboBox(Presets, ToIndex(preset), i => setPreset(ToPreset(i)))
                 .IsEnabled(!s.Capturing && !s.IsBusy)
+                .Width(152)
+                .Height(32)
+                .VAlign(VerticalAlignment.Center)
+                .VerticalContentAlignment(VerticalAlignment.Center)
+                .Margin(0)
+                .Set(cb =>
+                {
+                    cb.VerticalAlignment = VerticalAlignment.Center;
+                    cb.VerticalContentAlignment = VerticalAlignment.Center;
+                    cb.Padding = new Thickness(12, 4, 0, 4);
+                })
                 .AutomationName("选择采集场景预设")
                 .ToolTip("选择诊断预设方案（开始抓取前切换生效）")
-                .VAlign(VerticalAlignment.Center),
+                .Grid(column: 0),
             CheckBox(redact, setRedact, "隐私脱敏")
                 .IsEnabled(!s.IsBusy)
+                .MinWidth(0)
+                .Height(32)
+                .VAlign(VerticalAlignment.Center)
+                .VerticalContentAlignment(VerticalAlignment.Center)
+                .Set(cb => cb.Padding = new Thickness(8, 0, 0, 0))
                 .ToolTip("打包时自动脱敏序列号、手机号、公网 IP 与 Token")
-                .VAlign(VerticalAlignment.Center),
+                .Grid(column: 1),
             Button(
-                HStack(8,
+                HStack(6,
                     UiKit.Glyph("\uE7C1"),
                     BodyStrong(markerLabel)),
                 marker)
                 .IsEnabled(s.Capturing && !s.IsBusy)
-                .MinHeight(36)
+                .Height(32)
+                .VAlign(VerticalAlignment.Center)
+                .Padding(12, 0, 12, 0)
                 .AutomationName("时间轴打点 F9")
                 .ToolTip("快捷键 F9：记录复现节点并自动截取真机屏幕")
-                .VAlign(VerticalAlignment.Center));
+                .Grid(column: 2))
+            .Set(g => g.ColumnSpacing = 12)
+            .VAlign(VerticalAlignment.Center);
 
         return UiKit.PanelCard(
             Grid(

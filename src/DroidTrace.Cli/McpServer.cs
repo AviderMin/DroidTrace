@@ -1,0 +1,380 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using DroidTrace.Core.Capture;
+
+namespace DroidTrace.Cli;
+
+/// <summary>
+/// 标准 Model Context Protocol (MCP) stdio JSON-RPC 2.0 服务端。
+/// 严格只向 stdout 输出单行 JSON-RPC 帧；诊断日志如有需要仅写 stderr。
+/// </summary>
+public sealed class McpServer
+{
+    public const string ProtocolVersion = "2024-11-05";
+
+    private static readonly JsonSerializerOptions FrameJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    private static readonly JsonSerializerOptions ContentJson = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
+
+    private readonly IDroidTraceEngine _engine;
+
+    public McpServer(IDroidTraceEngine engine) => _engine = engine;
+
+    public static IReadOnlyList<McpToolDefinition> ToolDefinitions { get; } =
+    [
+        new(
+            "list_devices",
+            "列出所有已通过 USB 或无线 ADB 连接的 Android 设备（含 transport_id、型号、Android 版本与自动探测的 ROOT 状态）。",
+            ObjSchema(new Dictionary<string, object>())),
+        new(
+            "get_device_info",
+            "获取指定 Android 设备的完整基本信息（机型、品牌、代号、Android/SDK 版本、Build ID、序列号、链路与 ROOT 状态）。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id（数字）或设备序列号。仅一台在线设备时可省略。"),
+            })),
+        new(
+            "probe_device",
+            "对目标设备尝试 su 探测 ROOT 权限，探测可用采集能力及完整采集任务清单。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+            })),
+        new(
+            "take_screenshot",
+            "通过 ADB exec-out 截取目标 Android 设备当前屏幕 PNG 图片并返回文件路径与字节大小。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+                ["outPath"] = StrProp("可选：输出 PNG 文件路径；省略则自动写入本地导出目录。"),
+            })),
+        new(
+            "capture_bugreport",
+            "按指定时长与预设采集 Android 设备诊断日志/堆栈/快照并打包为标准化 ZIP（含 summary.md 与 manifest.json）。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+                ["durationSeconds"] = IntProp("抓取持续秒数（1~600，默认 10 秒）。", 10),
+                ["preset"] = StrProp("采集预设：max（全量，默认）、crash（应用闪退精简）、system（内核/底层排查）。"),
+                ["redact"] = BoolProp("是否自动脱敏序列号、手机号、公网 IP 与 Token（默认 true）。", true),
+                ["outZipPath"] = StrProp("可选：输出 ZIP 文件路径。"),
+            })),
+        new(
+            "run_adb_shell",
+            "在指定 Android 设备上执行一条只读或诊断 ADB shell 命令并返回文本输出。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+                ["command"] = StrProp("要执行的 shell 命令（例如 getprop ro.build.fingerprint 或 dumpsys activity top）。"),
+            }, required: ["command"])),
+        new(
+            "wireless_discover",
+            "扫描局域网内正在广播的 Android 无线调试 mDNS 服务（连接端口与配对端口）。",
+            ObjSchema(new Dictionary<string, object>())),
+        new(
+            "wireless_connect",
+            "通过 TCP/IP 直连无线 ADB 设备（host:port）。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["host"] = StrProp("设备局域网 IP 地址。"),
+                ["port"] = IntProp("ADB 调试端口（默认 5555）。", 5555),
+            }, required: ["host"])),
+        new(
+            "wireless_disconnect",
+            "断开指定无线 ADB 连接。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["host"] = StrProp("设备 IP 地址。"),
+                ["port"] = IntProp("ADB 调试端口（默认 5555）。", 5555),
+            }, required: ["host"])),
+        new(
+            "wireless_pair",
+            "使用 Android 11+ 无线调试配对码进行首次配对。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["host"] = StrProp("设备 IP 地址。"),
+                ["port"] = IntProp("手机「使用配对码配对设备」弹窗中显示的端口。"),
+                ["code"] = StrProp("手机显示的 6 位无线配对码。"),
+            }, required: ["host", "port", "code"])),
+        new(
+            "enable_tcpip",
+            "将已通过 USB 连接的设备开启无线 tcpip 端口并尝试自动连接无线链路。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：USB 设备的 transport_id 或序列号。"),
+                ["port"] = IntProp("监听端口（默认 5555）。", 5555),
+            })),
+    ];
+
+    public async Task RunAsync(TextReader input, TextWriter output, CancellationToken ct = default)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            var line = await input.ReadLineAsync(ct).ConfigureAwait(false);
+            if (line is null)
+                break;
+            if (string.IsNullOrWhiteSpace(line))
+                continue;
+
+            var response = await ProcessLineAsync(line, ct).ConfigureAwait(false);
+            if (response is not null)
+            {
+                await output.WriteLineAsync(response).ConfigureAwait(false);
+                await output.FlushAsync(ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    public async Task<string?> ProcessLineAsync(string rawLine, CancellationToken ct = default)
+    {
+        var cleaned = rawLine.TrimStart('\uFEFF').Trim();
+        if (string.IsNullOrEmpty(cleaned))
+            return null;
+
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(cleaned);
+        }
+        catch (Exception ex)
+        {
+            return SerializeError(null, -32700, $"Parse error: {ex.Message}");
+        }
+
+        using (doc)
+        {
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return SerializeError(null, -32600, "Invalid Request: expected JSON object.");
+
+            JsonElement? idElem = root.TryGetProperty("id", out var idProp) && idProp.ValueKind != JsonValueKind.Undefined
+                ? idProp.Clone()
+                : null;
+
+            if (!root.TryGetProperty("method", out var methodProp) || methodProp.ValueKind != JsonValueKind.String)
+                return idElem is null ? null : SerializeError(idElem, -32600, "Invalid Request: missing method.");
+
+            var method = methodProp.GetString()!;
+            var hasParams = root.TryGetProperty("params", out var @params);
+
+            // 通知类消息（无 id 或 id 为 null 且方法为 notifications/*）不回包
+            if (idElem is null || (idElem.Value.ValueKind == JsonValueKind.Null && method.StartsWith("notifications/", StringComparison.Ordinal)))
+                return null;
+
+            try
+            {
+                return method switch
+                {
+                    "initialize" => SerializeResult(idElem, new
+                    {
+                        protocolVersion = ProtocolVersion,
+                        capabilities = new { tools = new { listChanged = false } },
+                        serverInfo = new { name = "droidtrace", version = "1.0.0" },
+                        instructions = "DroidTrace MCP 服务器：可列出 Android 设备、自动探测 ROOT(su)、截屏、执行 shell 与采集完整诊断 ZIP。",
+                    }),
+                    "ping" => SerializeResult(idElem, new { }),
+                    "resources/list" => SerializeResult(idElem, new { resources = Array.Empty<object>() }),
+                    "prompts/list" => SerializeResult(idElem, new { prompts = Array.Empty<object>() }),
+                    "tools/list" => SerializeResult(idElem, new { tools = ToolDefinitions }),
+                    "tools/call" => await HandleToolCallAsync(idElem, hasParams ? @params : default, ct).ConfigureAwait(false),
+                    _ => SerializeError(idElem, -32601, $"Method not found: {method}"),
+                };
+            }
+            catch (Exception ex)
+            {
+                return SerializeError(idElem, -32603, ex.Message);
+            }
+        }
+    }
+
+    private async Task<string> HandleToolCallAsync(JsonElement? id, JsonElement @params, CancellationToken ct)
+    {
+        if (@params.ValueKind != JsonValueKind.Object
+            || !@params.TryGetProperty("name", out var nameProp)
+            || nameProp.ValueKind != JsonValueKind.String)
+        {
+            return SerializeError(id, -32602, "Invalid params: missing tool name.");
+        }
+
+        var name = nameProp.GetString()!;
+        var args = @params.TryGetProperty("arguments", out var argsProp) && argsProp.ValueKind == JsonValueKind.Object
+            ? argsProp
+            : default;
+
+        if (!ToolDefinitions.Any(t => t.Name == name))
+            return SerializeError(id, -32602, $"Unknown tool: {name}");
+
+        try
+        {
+            object result = name switch
+            {
+                "list_devices" => await _engine.ListDevicesAsync(ct).ConfigureAwait(false),
+                "get_device_info" => await _engine.GetDeviceInfoAsync(GetStr(args, "device"), ct).ConfigureAwait(false),
+                "probe_device" => await _engine.ProbeDeviceAsync(GetStr(args, "device"), ct).ConfigureAwait(false),
+                "take_screenshot" => await _engine.TakeScreenshotAsync(
+                    GetStr(args, "device"),
+                    GetStr(args, "outPath"),
+                    ct).ConfigureAwait(false),
+                "capture_bugreport" => await _engine.CaptureBugreportAsync(
+                    GetStr(args, "device"),
+                    GetInt(args, "durationSeconds", 10),
+                    ParsePreset(GetStr(args, "preset")),
+                    GetBool(args, "redact", true),
+                    GetStr(args, "outZipPath"),
+                    ct).ConfigureAwait(false),
+                "run_adb_shell" => await _engine.RunShellAsync(
+                    GetStr(args, "device"),
+                    RequireStr(args, "command"),
+                    ct).ConfigureAwait(false),
+                "wireless_discover" => await _engine.DiscoverWirelessAsync(ct).ConfigureAwait(false),
+                "wireless_connect" => await _engine.ConnectWirelessAsync(
+                    RequireStr(args, "host"),
+                    GetInt(args, "port", 5555),
+                    ct).ConfigureAwait(false),
+                "wireless_disconnect" => await _engine.DisconnectWirelessAsync(
+                    RequireStr(args, "host"),
+                    GetInt(args, "port", 5555),
+                    ct).ConfigureAwait(false),
+                "wireless_pair" => await _engine.PairWirelessAsync(
+                    RequireStr(args, "host"),
+                    RequireInt(args, "port"),
+                    RequireStr(args, "code"),
+                    ct).ConfigureAwait(false),
+                "enable_tcpip" => await _engine.EnableTcpIpAsync(
+                    GetStr(args, "device"),
+                    GetInt(args, "port", 5555),
+                    ct).ConfigureAwait(false),
+                _ => throw new InvalidOperationException($"Unsupported tool: {name}"),
+            };
+
+            return SerializeResult(id, new
+            {
+                content = new[]
+                {
+                    new { type = "text", text = JsonSerializer.Serialize(result, ContentJson) },
+                },
+                isError = false,
+            });
+        }
+        catch (Exception ex)
+        {
+            return SerializeResult(id, new
+            {
+                content = new[]
+                {
+                    new { type = "text", text = ex.Message },
+                },
+                isError = true,
+            });
+        }
+    }
+
+    private static string SerializeResult(JsonElement? id, object result)
+    {
+        var obj = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = id is { } elem ? JsonNode.Parse(elem.GetRawText()) : null,
+            ["result"] = JsonSerializer.SerializeToNode(result, FrameJson),
+        };
+        return obj.ToJsonString(FrameJson);
+    }
+
+    private static string SerializeError(JsonElement? id, int code, string message)
+    {
+        var obj = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = id is { } elem ? JsonNode.Parse(elem.GetRawText()) : null,
+            ["error"] = new JsonObject
+            {
+                ["code"] = code,
+                ["message"] = message,
+            },
+        };
+        return obj.ToJsonString(FrameJson);
+    }
+
+    private static string? GetStr(JsonElement args, string key)
+        => args.ValueKind == JsonValueKind.Object
+           && args.TryGetProperty(key, out var p)
+           && p.ValueKind == JsonValueKind.String
+            ? p.GetString()
+            : null;
+
+    private static string RequireStr(JsonElement args, string key)
+        => GetStr(args, key) ?? throw new ArgumentException($"缺少必需参数：{key}");
+
+    private static int GetInt(JsonElement args, string key, int fallback)
+    {
+        if (args.ValueKind != JsonValueKind.Object || !args.TryGetProperty(key, out var p))
+            return fallback;
+        if (p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var v))
+            return v;
+        if (p.ValueKind == JsonValueKind.String && int.TryParse(p.GetString(), out var parsed))
+            return parsed;
+        return fallback;
+    }
+
+    private static int RequireInt(JsonElement args, string key)
+    {
+        if (args.ValueKind == JsonValueKind.Object && args.TryGetProperty(key, out var p))
+        {
+            if (p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var v))
+                return v;
+            if (p.ValueKind == JsonValueKind.String && int.TryParse(p.GetString(), out var parsed))
+                return parsed;
+        }
+        throw new ArgumentException($"缺少整数参数：{key}");
+    }
+
+    private static bool GetBool(JsonElement args, string key, bool fallback)
+    {
+        if (args.ValueKind != JsonValueKind.Object || !args.TryGetProperty(key, out var p))
+            return fallback;
+        return p.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => fallback,
+        };
+    }
+
+    private static CapturePreset ParsePreset(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "crash" or "appcrash" => CapturePreset.AppCrash,
+        "system" or "systemdiagnosis" => CapturePreset.SystemDiagnosis,
+        _ => CapturePreset.MaxCapability,
+    };
+
+    private static Dictionary<string, object> ObjSchema(Dictionary<string, object> properties, string[]? required = null)
+    {
+        var d = new Dictionary<string, object>
+        {
+            ["type"] = "object",
+            ["properties"] = properties,
+        };
+        if (required is { Length: > 0 })
+            d["required"] = required;
+        return d;
+    }
+
+    private static object StrProp(string description) => new { type = "string", description };
+    private static object IntProp(string description, int? @default = null)
+        => @default is null
+            ? new { type = "integer", description }
+            : new { type = "integer", description, @default = @default.Value };
+    private static object BoolProp(string description, bool @default)
+        => new { type = "boolean", description, @default };
+}
+
+public sealed record McpToolDefinition(string Name, string Description, Dictionary<string, object> InputSchema);

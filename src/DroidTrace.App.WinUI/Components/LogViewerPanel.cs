@@ -144,16 +144,19 @@ public static class LogViewerPanel
                 .Background(Theme.LayerFill)
                 .WithBorder(Theme.SurfaceStroke, 1)
                 .CornerRadius(8)
-                .Padding(0, 4, 0, 4);
+                .Padding(0, 4, 0, 4)
+                .HAlign(HorizontalAlignment.Stretch)
+                .VAlign(VerticalAlignment.Stretch);
         }
         else if (snap.TotalLogCount == 0)
         {
+            var hasDevice = snap.Devices.Count > 0;
             listArea = BuildEmptyBox(
                 "\uE756",
-                snap.Capturing ? "正在连接设备日志流…" : "暂无实时日志",
-                snap.Capturing
-                    ? "已向设备发起 logcat 采集流，新日志将毫秒级显示在这里。"
-                    : "选择在线设备后点击底部「开始抓取」，即可实时查看、过滤并自动监测崩溃。",
+                hasDevice ? "正在接收设备实时日志…" : "等待连接 Android 设备",
+                hasDevice
+                    ? "已连上设备并自动开始读取实时 logcat，有新输出会立即显示在这里；需要保存打包时点击底部「开始抓取」。"
+                    : "通过 USB 或无线 ADB 连接设备后将立即自动读取实时日志流，无需等待点击抓取。",
                 null);
         }
         else

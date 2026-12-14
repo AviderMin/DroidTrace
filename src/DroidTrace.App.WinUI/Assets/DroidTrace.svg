@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#153252"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="40" y1="60" x2="216" y2="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 圆角科技徽章底 -->
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#bg)"/>
+  <rect x="18" y="18" width="220" height="220" rx="50" stroke="#38BDF8" stroke-opacity="0.28" stroke-width="4"/>
+
+  <!-- 极简双天线 + Android 头部圆弧轮廓 -->
+  <path d="M 86 48 L 99 72" stroke="url(#accent)" stroke-width="11" stroke-linecap="round"/>
+  <path d="M 170 48 L 157 72" stroke="url(#accent)" stroke-width="11" stroke-linecap="round"/>
+  <path d="M 60 120 A 68 54 0 0 1 196 120" stroke="url(#accent)" stroke-width="12" stroke-linecap="round"/>
+
+  <!-- 双眼节点 -->
+  <circle cx="98" cy="100" r="7" fill="#E0F2FE"/>
+  <circle cx="158" cy="100" r="7" fill="#E0F2FE"/>
+
+  <!-- 中央 Trace 诊断脉冲折线 -->
+  <path d="M 42 162 L 82 162 L 102 128 L 128 202 L 154 138 L 170 162 L 214 162"
+        stroke="#2DD4BF" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

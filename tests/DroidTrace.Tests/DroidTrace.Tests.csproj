@@ -18,6 +18,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\DroidTrace.Cli\DroidTrace.Cli.csproj" />
     <ProjectReference Include="..\..\src\DroidTrace.Core.Adb\DroidTrace.Core.Adb.csproj" />
     <ProjectReference Include="..\..\src\DroidTrace.Core.Privilege\DroidTrace.Core.Privilege.csproj" />
     <ProjectReference Include="..\..\src\DroidTrace.Core.Capture\DroidTrace.Core.Capture.csproj" />

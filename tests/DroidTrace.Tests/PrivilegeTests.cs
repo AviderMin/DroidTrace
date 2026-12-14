@@ -75,4 +75,17 @@ public sealed class PrivilegeTests
         Assert.AreEqual("SHIZUKU", CaptureMode.Shizuku.Badge());
         Assert.AreEqual("ROOT", CaptureMode.Root.Badge());
     }
+
+    [TestMethod]
+    public void CapabilityProbe_IsRootUidOutput_HandlesValidAndDeniedOutputs()
+    {
+        Assert.IsTrue(CapabilityProbe.IsRootUidOutput("0"));
+        Assert.IsTrue(CapabilityProbe.IsRootUidOutput("0\r\n"));
+        Assert.IsTrue(CapabilityProbe.IsRootUidOutput("uid=0(root) gid=0(root) groups=0(root)"));
+        Assert.IsFalse(CapabilityProbe.IsRootUidOutput("2000"));
+        Assert.IsFalse(CapabilityProbe.IsRootUidOutput(""));
+        Assert.IsFalse(CapabilityProbe.IsRootUidOutput(null));
+        Assert.IsFalse(CapabilityProbe.IsRootUidOutput("Permission denied"));
+        Assert.IsFalse(CapabilityProbe.IsRootUidOutput("su: not found"));
+    }
 }

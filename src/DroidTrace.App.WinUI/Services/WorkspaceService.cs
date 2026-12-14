@@ -7,22 +7,35 @@ namespace DroidTrace.App.WinUI.Services;
 
 /// <summary>
 /// 工作区服务：在 MVU 之外托管 <see cref="AdbClient"/>、<see cref="DeviceSessionManager"/> 与多设备独立采集。
-/// 日志按 transport_id 隔离并在后台线程尾随读盘；UI 只通过 <see cref="Snapshot"/> 拉取轻量快照。
+/// 实时 Logcat 在设备上线后立即启动并与抓包录制解耦；抓包任务独立落盘并实时汇总字节数。
 /// </summary>
 public sealed class WorkspaceService : IAsyncDisposable
 {
+    private sealed record DeviceExtraInfo(string Manufacturer, string Sdk, string BuildId, string DeviceCode);
+
+    private static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
     private readonly AdbClient _adb = new();
     private readonly DeviceSessionManager _devices;
     private readonly CaptureCoordinator _coordinator;
     private readonly string _workRoot;
+    private readonly CancellationTokenSource _serviceCts = new();
 
     private readonly object _gate = new();
     private readonly Dictionary<int, ActiveCapture> _captures = new();
     private readonly Dictionary<int, CaptureMode> _captureMode = new();
+    private readonly Dictionary<int, RootProbeResult> _rootStates = new();
+    private readonly Dictionary<int, DeviceExtraInfo> _deviceExtras = new();
+    private readonly HashSet<int> _probedOnlineTids = new();
+    private readonly Dictionary<int, Task> _liveLogTasks = new();
     private readonly Dictionary<int, List<LogRow>> _deviceLogs = new();
     private long _seq;
+    private long _stateVersion;
+    private long _logVersion;
     private int? _selectedTid;
     private string? _lastScreenshot;
+    private bool _screenshotLoading;
+    private string? _screenshotError;
     private ExportVm? _lastExport;
     private bool _isBusy;
     private string? _busyText;
@@ -31,22 +44,29 @@ public sealed class WorkspaceService : IAsyncDisposable
 
     private CancellationTokenSource? _managerCts;
     private Task? _managerTask;
-    private CancellationTokenSource? _tailCts;
-    private Task? _tailTask;
 
     private const int RingCapacity = 5000;
     private const int SnapshotLogCap = 3000;
 
     public WorkspaceService()
     {
+        Settings = AppSettings.Load();
+        Preset = Settings.DefaultPreset;
+        RedactEnabled = Settings.DefaultRedact;
+
         _workRoot = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DroidTrace");
         Directory.CreateDirectory(_workRoot);
+        Directory.CreateDirectory(Settings.ExportDirectory);
+
         _coordinator = new CaptureCoordinator(_adb);
         _devices = new DeviceSessionManager(
             ct => _adb.TrackDevicesAsync(ct),
             DeviceSessionManager.CreateAdbProbe(_adb),
             _workRoot);
+        _devices.DeviceOnline += OnDeviceOnline;
+        _devices.DeviceOffline += OnDeviceOffline;
+
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
         {
             try { DisposeAsync().AsTask().Wait(3000); } catch { }
@@ -54,18 +74,37 @@ public sealed class WorkspaceService : IAsyncDisposable
     }
 
     public string WorkRoot => _workRoot;
-    public CapturePreset Preset { get; set; } = CapturePreset.MaxCapability;
-    public bool RedactEnabled { get; set; } = true;
+    public AppSettingsData Settings { get; private set; }
+    public CapturePreset Preset { get; set; }
+    public bool RedactEnabled { get; set; }
+    public long StateVersion => Volatile.Read(ref _stateVersion);
+    public long LogVersion => Volatile.Read(ref _logVersion);
+
+    private void BumpState() => Interlocked.Increment(ref _stateVersion);
+    private void BumpLogs() => Interlocked.Increment(ref _logVersion);
+
+    public void UpdateSettings(AppSettingsData next)
+    {
+        var saved = AppSettings.Save(next);
+        lock (_gate)
+        {
+            Settings = saved;
+            Preset = saved.DefaultPreset;
+            RedactEnabled = saved.DefaultRedact;
+        }
+        SetNotice("设置已保存并立即生效。");
+    }
 
     public async Task InitializeAsync(CancellationToken ct = default)
     {
-        StartTailLoop();
         try
         {
             await _adb.EnsureServerAsync(ct).ConfigureAwait(false);
             var initial = await _adb.GetDevicesAsync(ct).ConfigureAwait(false);
             await _devices.ApplySnapshotAsync(initial, ct).ConfigureAwait(false);
             EnsureManagerRunning();
+            ResolveSelected();
+            TriggerOnlineProbesForExistingSessions();
         }
         catch (Exception ex)
         {
@@ -82,32 +121,263 @@ public sealed class WorkspaceService : IAsyncDisposable
         _managerTask = _devices.RunAsync(_managerCts.Token);
     }
 
-    private void StartTailLoop()
+    // ---------------- 设备上线自动任务（实时 Logcat + 机型详情 + su + 首帧截图） ----------------
+
+    private void TriggerOnlineProbesForExistingSessions()
     {
-        if (_tailTask is { IsCompleted: false })
-            return;
-        _tailCts = new CancellationTokenSource();
-        var token = _tailCts.Token;
-        _tailTask = Task.Run(async () =>
+        foreach (var session in _devices.Sessions)
+            OnDeviceOnline(session);
+    }
+
+    private void OnDeviceOnline(DeviceSessionContext session)
+    {
+        StartLiveLogcat(session);
+
+        lock (_gate)
         {
-            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(150));
+            if (!_probedOnlineTids.Add(session.TransportId))
+                return;
+        }
+        _ = HandleSessionOnlineAsync(session);
+    }
+
+    private void OnDeviceOffline(DeviceSessionContext session)
+    {
+        lock (_gate)
+        {
+            _probedOnlineTids.Remove(session.TransportId);
+            _rootStates.Remove(session.TransportId);
+            _deviceExtras.Remove(session.TransportId);
+            _captureMode.Remove(session.TransportId);
+        }
+        BumpState();
+    }
+
+    private void StartLiveLogcat(DeviceSessionContext session)
+    {
+        var tid = session.TransportId;
+        lock (_gate)
+        {
+            if (_liveLogTasks.TryGetValue(tid, out var existing) && !existing.IsCompleted)
+                return;
+            _liveLogTasks[tid] = Task.Run(() => RunLiveLogcatAsync(session));
+        }
+    }
+
+    private async Task RunLiveLogcatAsync(DeviceSessionContext session)
+    {
+        var tid = session.TransportId;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(session.Token, _serviceCts.Token);
+        var ct = linked.Token;
+        var useTailArg = true;
+
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                long linesRead = 0;
+                var cmd = useTailArg ? "logcat -v threadtime -T 100" : "logcat -v threadtime";
+                try
+                {
+                    var stream = await _adb.ExecOutAsync(tid, cmd, ct).ConfigureAwait(false);
+                    await using (stream.ConfigureAwait(false))
+                    await using (ct.Register(() => { try { stream.Dispose(); } catch { } }))
+                    using (var sr = new StreamReader(stream))
+                    {
+                        while (!ct.IsCancellationRequested)
+                        {
+                            var line = await sr.ReadLineAsync(ct).ConfigureAwait(false);
+                            if (line is null)
+                                break;
+                            linesRead++;
+                            ProcessLiveLogLine(tid, line);
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch
+                {
+                    if (useTailArg && linesRead == 0)
+                    {
+                        useTailArg = false;
+                        continue;
+                    }
+                }
+
+                if (useTailArg && linesRead == 0)
+                {
+                    useTailArg = false;
+                    continue;
+                }
+
+                if (!ct.IsCancellationRequested)
+                    await Task.Delay(1500, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 设备下线或应用退出
+        }
+        finally
+        {
+            lock (_gate) _liveLogTasks.Remove(tid);
+        }
+    }
+
+    private void ProcessLiveLogLine(int tid, string line)
+    {
+        if (string.IsNullOrEmpty(line))
+            return;
+
+        var entry = LogcatParser.ParseThreadTime(line);
+        var row = entry is null
+            ? new LogRow(Interlocked.Increment(ref _seq), DateTime.Now.ToString("HH:mm:ss.fff"), "?", "", line)
+            : new LogRow(Interlocked.Increment(ref _seq), entry.Timestamp.ToString("HH:mm:ss.fff"),
+                entry.Level, entry.Tag, entry.Message);
+
+        ActiveCapture? active;
+        lock (_gate)
+        {
+            if (!_deviceLogs.TryGetValue(tid, out var list))
+            {
+                list = new List<LogRow>(256);
+                _deviceLogs[tid] = list;
+            }
+            list.Add(row);
+            if (list.Count > RingCapacity)
+                list.RemoveRange(0, list.Count - RingCapacity);
+
+            _captures.TryGetValue(tid, out active);
+        }
+
+        BumpLogs();
+
+        if (active is not null)
+        {
+            var hits = active.Anomaly.Scan(line);
+            if (hits.Count > 0)
+            {
+                active.AddAnomalies(hits.Count);
+                BumpState();
+            }
+        }
+    }
+
+    private async Task HandleSessionOnlineAsync(DeviceSessionContext session)
+    {
+        var tid = session.TransportId;
+        var ct = session.Token;
+
+        // 1. 采集机型补充信息（供点击型号一键复制）
+        try
+        {
+            var raw = await _adb.ShellAsync(
+                tid,
+                "getprop ro.product.manufacturer; echo __DTSEP__; getprop ro.build.version.sdk; echo __DTSEP__; getprop ro.build.display.id; echo __DTSEP__; getprop ro.product.device",
+                ct).ConfigureAwait(false);
+            var parts = raw.Split(["__DTSEP__"], StringSplitOptions.None);
+            if (parts.Length >= 4)
+            {
+                var extra = new DeviceExtraInfo(
+                    CleanProp(parts[0]),
+                    CleanProp(parts[1]),
+                    CleanProp(parts[2]),
+                    CleanProp(parts[3]));
+                lock (_gate) _deviceExtras[tid] = extra;
+                BumpState();
+            }
+        }
+        catch
+        {
+            // 非关键属性，允许退回基础信息
+        }
+
+        // 2. 自动尝试 su 探测 ROOT 状态
+        if (Settings.AutoProbeRootOnConnect && !ct.IsCancellationRequested)
+        {
             try
             {
-                while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
-                    TailAll();
+                await ProbeRootForDeviceAsync(tid, notifyOnResult: false, ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch
             {
-                // 正常退出
+                // 忽略设备离线取消
             }
-        }, token);
+        }
+
+        // 3. 首次连接自动截取一帧设备画面
+        if (Settings.AutoScreenshotOnConnect && !ct.IsCancellationRequested)
+        {
+            var shouldShot = false;
+            lock (_gate)
+            {
+                var selected = _selectedTid ?? tid;
+                shouldShot = selected == tid && string.IsNullOrEmpty(_lastScreenshot);
+            }
+            if (shouldShot)
+            {
+                try
+                {
+                    await CaptureScreenshotCoreAsync(tid, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    lock (_gate) _screenshotError = ex.Message;
+                }
+            }
+        }
+    }
+
+    public async Task<RootProbeResult> ProbeRootForDeviceAsync(int transportId, bool notifyOnResult = true, CancellationToken ct = default)
+    {
+        lock (_gate)
+            _rootStates[transportId] = new RootProbeResult(RootProbeStatus.Probing, "正在执行 id -u / su 探测…");
+        BumpState();
+
+        var res = await CapabilityProbe.ProbeRootAsync(_adb, transportId, null, ct).ConfigureAwait(false);
+        lock (_gate)
+        {
+            _rootStates[transportId] = res;
+            _captureMode[transportId] = res.Status == RootProbeStatus.Granted ? CaptureMode.Root : CaptureMode.Adb;
+        }
+        BumpState();
+
+        if (res.Status == RootProbeStatus.Granted)
+        {
+            if (notifyOnResult)
+                SetNotice("已成功获取 ROOT (uid=0) 权限，抓取时将自动启用内核/Tombstones/ANR 采集。");
+        }
+        else
+        {
+            SetNotice(
+                notifyOnResult
+                    ? $"ROOT 授权失败：{res.Detail}"
+                    : "su 权限未授予：请点击设备卡片上的灰色「ROOT 未授权」查看 Magisk / KernelSU 授权方法。",
+                isError: notifyOnResult);
+        }
+        return res;
+    }
+
+    private static string CleanProp(string s)
+    {
+        var t = s.Trim();
+        return string.IsNullOrWhiteSpace(t) ? "—" : t;
     }
 
     // ---------------- 选择与状态提示 ----------------
 
     public void SelectDevice(int transportId)
     {
-        lock (_gate) _selectedTid = transportId;
+        lock (_gate)
+        {
+            if (_selectedTid == transportId)
+                return;
+            _selectedTid = transportId;
+        }
+        BumpState();
     }
 
     public void SelectLink(int transportId) => SelectDevice(transportId);
@@ -119,6 +389,7 @@ public sealed class WorkspaceService : IAsyncDisposable
             _noticeText = text;
             _noticeIsError = isError;
         }
+        BumpState();
     }
 
     public void DismissNotice()
@@ -128,104 +399,37 @@ public sealed class WorkspaceService : IAsyncDisposable
             _noticeText = null;
             _noticeIsError = false;
         }
+        BumpState();
     }
 
     private int? ResolveSelected()
     {
+        int? result;
+        bool changed;
         lock (_gate)
         {
+            var prev = _selectedTid;
             if (_selectedTid is { } tid && _devices.Sessions.Any(s => s.TransportId == tid))
-                return tid;
-            var first = _devices.GetPhysicalDevices().FirstOrDefault();
-            var link = first?.Preferred.TransportId;
-            if (link is { } t)
             {
-                _selectedTid = t;
-                return t;
+                result = tid;
+                changed = false;
             }
-            _selectedTid = null;
-            return null;
+            else
+            {
+                var first = _devices.GetPhysicalDevices().FirstOrDefault();
+                var link = first?.Preferred.TransportId;
+                _selectedTid = link;
+                result = link;
+                changed = prev != _selectedTid;
+            }
         }
+        if (changed)
+            BumpState();
+        return result;
     }
 
-    // ---------------- 轻量轮询与后台尾随 ----------------
-
-    /// <summary>由 UI 定时器调用：仅更新设备选择解析，绝不在 UI 线程读取磁盘日志。</summary>
+    /// <summary>由 UI 定时器调用：仅维护选中设备解析，日志由实时 Logcat 后台流推送。</summary>
     public void Poll() => ResolveSelected();
-
-    private void TailAll()
-    {
-        ActiveCapture[] caps;
-        lock (_gate) caps = _captures.Values.ToArray();
-        foreach (var cap in caps)
-            Tail(cap);
-    }
-
-    private void Tail(ActiveCapture cap)
-    {
-        lock (cap.FileSync)
-        {
-            try
-            {
-                if (!File.Exists(cap.LogFile))
-                    return;
-                using var fs = new FileStream(cap.LogFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                if (fs.Length <= cap.LogOffset)
-                    return;
-                fs.Seek(cap.LogOffset, SeekOrigin.Begin);
-                using var sr = new StreamReader(fs);
-                var batch = new List<LogRow>();
-                while (sr.ReadLine() is { } line)
-                {
-                    if (TryBuildLogRow(line, cap, out var row))
-                        batch.Add(row);
-                }
-                cap.LogOffset = fs.Length;
-                cap.Bytes = fs.Length;
-
-                if (batch.Count > 0)
-                    AppendDeviceLogs(cap.TransportId, batch);
-            }
-            catch
-            {
-                // 文件正在写入或轮转，下次再读
-            }
-        }
-    }
-
-    private bool TryBuildLogRow(string line, ActiveCapture cap, out LogRow row)
-    {
-        if (string.IsNullOrEmpty(line))
-        {
-            row = null!;
-            return false;
-        }
-
-        foreach (var _ in cap.Anomaly.Scan(line))
-            cap.AnomalyCount++;
-
-        var entry = LogcatParser.ParseThreadTime(line);
-        row = entry is null
-            ? new LogRow(Interlocked.Increment(ref _seq), DateTime.Now.ToString("HH:mm:ss.fff"), "?", "", line)
-            : new LogRow(Interlocked.Increment(ref _seq), entry.Timestamp.ToString("HH:mm:ss.fff"),
-                entry.Level, entry.Tag, entry.Message);
-        return true;
-    }
-
-    private void AppendDeviceLogs(int transportId, List<LogRow> batch)
-    {
-        lock (_gate)
-        {
-            if (!_deviceLogs.TryGetValue(transportId, out var list))
-            {
-                list = new List<LogRow>(Math.Min(RingCapacity, batch.Count + 64));
-                _deviceLogs[transportId] = list;
-            }
-            list.AddRange(batch);
-            if (list.Count > RingCapacity)
-                list.RemoveRange(0, list.Count - RingCapacity);
-        }
-    }
 
     public void ClearLogs()
     {
@@ -237,6 +441,7 @@ public sealed class WorkspaceService : IAsyncDisposable
             if (_deviceLogs.TryGetValue(tid.Value, out var list))
                 list.Clear();
         }
+        BumpLogs();
     }
 
     public void PreviewScreenshot(string path)
@@ -246,7 +451,18 @@ public sealed class WorkspaceService : IAsyncDisposable
             SetNotice("该打点截图文件不存在或已被清理。", isError: true);
             return;
         }
-        lock (_gate) _lastScreenshot = path;
+        lock (_gate)
+        {
+            _lastScreenshot = path;
+            _screenshotError = null;
+        }
+        BumpState();
+    }
+
+    public void ReportScreenshotRenderError(string message)
+    {
+        lock (_gate) _screenshotError = message;
+        BumpState();
     }
 
     // ---------------- 快照与筛选 ----------------
@@ -265,13 +481,51 @@ public sealed class WorkspaceService : IAsyncDisposable
                     .Select(l => new DeviceLinkVm(l.TransportId, l.TransportType, l.Serial, l.TransportId == selLink.TransportId))
                     .ToArray();
                 var recording = p.Links.Any(l => _captures.ContainsKey(l.TransportId));
-                var mode = p.Links.Any(l => _captureMode.TryGetValue(l.TransportId, out var m) && m == CaptureMode.Root)
+
+                var rootRes = _rootStates.TryGetValue(selLink.TransportId, out var rs)
+                    ? rs
+                    : p.Links.Select(l => _rootStates.TryGetValue(l.TransportId, out var r) ? r : null)
+                        .FirstOrDefault(r => r is not null)
+                    ?? new RootProbeResult(RootProbeStatus.Unknown, null);
+
+                var mode = rootRes.Status == RootProbeStatus.Granted
+                    || p.Links.Any(l => _captureMode.TryGetValue(l.TransportId, out var m) && m == CaptureMode.Root)
                     ? "ROOT" : "ADB";
+
+                var extra = _deviceExtras.TryGetValue(selLink.TransportId, out var ex) ? ex : null;
+                var model = p.Preferred.Info.Model ?? "Android 设备";
+                var android = p.Preferred.Info.AndroidVersion ?? "—";
+                var linkBadge = selLink.TransportType switch
+                {
+                    AdbTransportType.Usb => "USB",
+                    AdbTransportType.WirelessTcpIp => "Wi-Fi",
+                    AdbTransportType.WirelessTls => "TLS",
+                    _ => "ADB",
+                };
+                var rootText = rootRes.Status switch
+                {
+                    RootProbeStatus.Granted => "已授权 (uid=0)",
+                    RootProbeStatus.Probing => "检测中",
+                    RootProbeStatus.Denied => "未授权",
+                    _ => "未知",
+                };
+                var copySummary =
+                    $"机型：{model}" + (extra is not null && extra.Manufacturer != "—" ? $" ({extra.Manufacturer})" : "") + "\n" +
+                    $"代号：{extra?.DeviceCode ?? "—"}\n" +
+                    $"系统：Android {android}" + (extra is not null && extra.Sdk != "—" ? $" (API {extra.Sdk})" : "") + "\n" +
+                    $"版本：{extra?.BuildId ?? "—"}\n" +
+                    $"序列号：{p.SerialNo}\n" +
+                    $"链路：{linkBadge} · {selLink.Serial} (tid={selLink.TransportId})\n" +
+                    $"ROOT：{rootText}";
+
                 devices.Add(new DeviceVm(
                     p.SerialNo,
-                    p.Preferred.Info.Model ?? "Android 设备",
-                    p.Preferred.Info.AndroidVersion ?? "—",
+                    model,
+                    android,
                     mode,
+                    rootRes.Status,
+                    rootRes.Detail,
+                    copySummary,
                     selLink.TransportId,
                     selLink.Serial,
                     selLink.TransportType,
@@ -283,11 +537,6 @@ public sealed class WorkspaceService : IAsyncDisposable
             ActiveCapture? active = selected is { } st && _captures.TryGetValue(st, out var a) ? a : null;
             List<LogRow>? devLogs = selected is { } lid && _deviceLogs.TryGetValue(lid, out var dl) ? dl : null;
             var totalLogs = devLogs?.Count ?? 0;
-            var logs = devLogs is null || devLogs.Count == 0
-                ? Array.Empty<LogRow>()
-                : devLogs.Count <= SnapshotLogCap
-                    ? devLogs.ToArray()
-                    : devLogs.GetRange(devLogs.Count - SnapshotLogCap, SnapshotLogCap).ToArray();
 
             var jobs = active?.Runner.Results
                 .OrderBy(r => r.JobId)
@@ -302,23 +551,25 @@ public sealed class WorkspaceService : IAsyncDisposable
             var status = _isBusy && !string.IsNullOrWhiteSpace(_busyText)
                 ? _busyText!
                 : active is not null
-                    ? $"录制中 · {active.Session.Info.Model ?? active.Session.Serial} (tid={active.TransportId})"
+                    ? $"抓取中 · {active.Session.Info.Model ?? active.Session.Serial} (tid={active.TransportId})"
                     : devices.Count > 0
-                        ? $"已就绪 · {devices.Count} 台设备在线"
-                        : "未发现设备 · 请连接 USB 或点击无线连接";
+                        ? $"实时日志流监听中 · {devices.Count} 台设备在线"
+                        : "未发现设备 · 请连接 USB 或点击顶栏无线连接";
 
             return new UiSnapshot(
                 devices,
                 selected,
                 active is not null,
                 elapsed,
-                active?.Bytes ?? 0,
+                active?.TotalBytes ?? 0,
                 active?.AnomalyCount ?? 0,
                 markers.Length,
                 markers,
                 _lastScreenshot,
+                _screenshotLoading,
+                _screenshotError,
                 totalLogs,
-                logs,
+                Array.Empty<LogRow>(),
                 jobs,
                 _isBusy,
                 _busyText,
@@ -356,6 +607,7 @@ public sealed class WorkspaceService : IAsyncDisposable
             _isBusy = true;
             _busyText = "正在扫描 ADB 设备…";
         }
+        BumpState();
 
         try
         {
@@ -364,6 +616,7 @@ public sealed class WorkspaceService : IAsyncDisposable
             await _devices.ApplySnapshotAsync(devices, ct).ConfigureAwait(false);
             EnsureManagerRunning();
             ResolveSelected();
+            TriggerOnlineProbesForExistingSessions();
             var onlineCount = _devices.GetPhysicalDevices().Count;
             SetNotice(onlineCount > 0
                 ? $"设备列表已刷新：当前 {onlineCount} 台物理设备在线。"
@@ -380,6 +633,7 @@ public sealed class WorkspaceService : IAsyncDisposable
                 _isBusy = false;
                 _busyText = null;
             }
+            BumpState();
         }
     }
 
@@ -397,8 +651,9 @@ public sealed class WorkspaceService : IAsyncDisposable
             if (_isBusy || _captures.ContainsKey(tid.Value))
                 return;
             _isBusy = true;
-            _busyText = "正在探测设备能力并启动采集…";
+            _busyText = "正在探测设备能力并启动抓取…";
         }
+        BumpState();
 
         try
         {
@@ -416,12 +671,10 @@ public sealed class WorkspaceService : IAsyncDisposable
             {
                 _captures[tid.Value] = cap;
                 _captureMode[tid.Value] = cap.Caps.Mode;
-                if (_deviceLogs.TryGetValue(tid.Value, out var existing))
-                    existing.Clear();
-                else
-                    _deviceLogs[tid.Value] = new List<LogRow>(256);
+                if (cap.Caps.Mode == CaptureMode.Root)
+                    _rootStates[tid.Value] = new RootProbeResult(RootProbeStatus.Granted, "已通过 su 获取 root (uid=0)");
             }
-            SetNotice($"已启动抓取（{cap.Caps.Mode} 模式 · tid={tid.Value}）。");
+            SetNotice($"已启动全量抓取（{cap.Caps.Mode} 模式 · tid={tid.Value}），实时日志流继续保持。");
         }
         catch (Exception ex)
         {
@@ -434,6 +687,7 @@ public sealed class WorkspaceService : IAsyncDisposable
                 _isBusy = false;
                 _busyText = null;
             }
+            BumpState();
         }
     }
 
@@ -441,6 +695,7 @@ public sealed class WorkspaceService : IAsyncDisposable
     {
         ActiveCapture? cap;
         var tid = ResolveSelected();
+        string exportDir;
         lock (_gate)
         {
             if (_isBusy)
@@ -449,12 +704,14 @@ public sealed class WorkspaceService : IAsyncDisposable
                 return _lastExport;
             _captures.Remove(tid.Value);
             _isBusy = true;
-            _busyText = "正在停止采集并打包诊断 ZIP…";
+            _busyText = "正在停止抓取并打包诊断 ZIP…";
+            exportDir = Settings.ExportDirectory;
         }
+        BumpState();
 
         try
         {
-            var export = await _coordinator.StopAsync(cap, RedactEnabled, ct).ConfigureAwait(false);
+            var export = await _coordinator.StopAsync(cap, RedactEnabled, exportDir, ct).ConfigureAwait(false);
             lock (_gate) _lastExport = export;
             SetNotice($"诊断包已生成：{Path.GetFileName(export.ZipPath)}（{CaptureFormat.Bytes(export.ZipSizeBytes)}）");
             return export;
@@ -471,10 +728,11 @@ public sealed class WorkspaceService : IAsyncDisposable
                 _isBusy = false;
                 _busyText = null;
             }
+            BumpState();
         }
     }
 
-    // ---------------- 截屏 / 物理按键 / 打点 ----------------
+    // ---------------- 截屏 / 打点 ----------------
 
     public async Task<string?> CaptureScreenshotAsync(CancellationToken ct = default)
     {
@@ -501,52 +759,64 @@ public sealed class WorkspaceService : IAsyncDisposable
     private async Task<string> CaptureScreenshotCoreAsync(int tid, CancellationToken ct)
     {
         ActiveCapture? cap;
-        lock (_gate) _captures.TryGetValue(tid, out cap);
-
-        var dir = cap is not null
-            ? Path.Combine(cap.WorkDir, "media", "screenshots")
-            : Path.Combine(_workRoot, "media", "screenshots");
-        Directory.CreateDirectory(dir);
-
-        var stream = await _adb.ExecOutAsync(tid, "screencap -p", ct).ConfigureAwait(false);
-        var path = Path.Combine(dir, $"shot_{DateTime.Now:HHmmss_fff}.png");
-        await using (stream.ConfigureAwait(false))
-        await using (var fs = File.Create(path))
-            await stream.CopyToAsync(fs, ct).ConfigureAwait(false);
-
-        lock (_gate) _lastScreenshot = path;
-        return path;
-    }
-
-    /// <summary>快捷物理键注入（电源/返回/主页/最近任务）。</summary>
-    public async Task SendKeyAsync(string action, CancellationToken ct = default)
-    {
-        var tid = ResolveSelected();
-        if (tid is null)
+        lock (_gate)
         {
-            SetNotice("请先连接设备后再发送按键指令。", isError: true);
-            return;
+            _captures.TryGetValue(tid, out cap);
+            _screenshotLoading = true;
+            _screenshotError = null;
         }
-
-        var code = action switch
-        {
-            "power" => 26,
-            "back" => 4,
-            "home" => 3,
-            "recents" => 187,
-            _ => 0,
-        };
-        if (code == 0)
-            return;
+        BumpState();
 
         try
         {
-            await _adb.ShellAsync(tid.Value, $"input keyevent {code}", ct).ConfigureAwait(false);
+            var dir = cap is not null
+                ? Path.Combine(cap.WorkDir, "media", "screenshots")
+                : Path.Combine(_workRoot, "media", "screenshots");
+            Directory.CreateDirectory(dir);
+
+            var stream = await _adb.ExecOutAsync(tid, "screencap -p", ct).ConfigureAwait(false);
+            var path = Path.Combine(dir, $"shot_{DateTime.Now:HHmmss_fff}.png");
+            await using (stream.ConfigureAwait(false))
+            await using (var fs = File.Create(path))
+                await stream.CopyToAsync(fs, ct).ConfigureAwait(false);
+
+            if (!IsValidPng(path))
+            {
+                try { File.Delete(path); } catch { }
+                throw new InvalidOperationException("设备未返回有效的 PNG 截图（可能处于锁屏或受 FLAG_SECURE 保护页面）。");
+            }
+
+            lock (_gate)
+            {
+                _lastScreenshot = path;
+                _screenshotError = null;
+            }
+            BumpState();
+            return path;
         }
         catch (Exception ex)
         {
-            SetNotice($"发送按键失败：{ex.Message}", isError: true);
+            lock (_gate) _screenshotError = ex.Message;
+            BumpState();
+            throw;
         }
+        finally
+        {
+            lock (_gate) _screenshotLoading = false;
+            BumpState();
+        }
+    }
+
+    private static bool IsValidPng(string path)
+    {
+        var fi = new FileInfo(path);
+        if (!fi.Exists || fi.Length < 8)
+            return false;
+        Span<byte> header = stackalloc byte[8];
+        using var fs = File.OpenRead(path);
+        if (fs.Read(header) < 8)
+            return false;
+        return header.SequenceEqual(PngSignature);
     }
 
     public async Task<TimelineMarker?> AddMarkerAsync(string label, CancellationToken ct = default)
@@ -614,9 +884,15 @@ public sealed class WorkspaceService : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        try { _tailCts?.Cancel(); } catch { }
-        try { if (_tailTask is not null) await _tailTask.ConfigureAwait(false); } catch { }
-        _tailCts?.Dispose();
+        try { _serviceCts.Cancel(); } catch { }
+
+        Task[] liveTasks;
+        lock (_gate) liveTasks = _liveLogTasks.Values.ToArray();
+        if (liveTasks.Length > 0)
+        {
+            try { await Task.WhenAny(Task.WhenAll(liveTasks), Task.Delay(2000)).ConfigureAwait(false); }
+            catch { }
+        }
 
         try { _managerCts?.Cancel(); } catch { }
         try { if (_managerTask is not null) await _managerTask.ConfigureAwait(false); } catch { }
@@ -630,5 +906,6 @@ public sealed class WorkspaceService : IAsyncDisposable
             try { await cap.RunTask.ConfigureAwait(false); } catch { }
         }
         await _devices.DisposeAsync().ConfigureAwait(false);
+        _serviceCts.Dispose();
     }
 }

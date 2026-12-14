@@ -1,17 +1,20 @@
 using Windows.System;
 using DroidTrace.App.WinUI.Components;
+using DroidTrace.App.WinUI.Services;
 using DroidTrace.App.WinUI.State;
-using DroidTrace.Core.Capture;
 
 namespace DroidTrace.App.WinUI.Pages;
 
-/// <summary>主工作区：Mica 窗口骨架 / 设备聚合卡片 / 画面与日志双栏 / 底部控制栏 / F9 全局快捷键。</summary>
+/// <summary>主工作区：Mica 窗口骨架 / 精简顶栏 / 设备聚合卡片 / 画面与日志双栏 / 底部控制栏 / F9 全局快捷键。</summary>
 public sealed class MainPage : Component
 {
     public override Element Render()
     {
         var svc = global::App.Workspace;
+        var window = UseWindow();
+        var systemScheme = UseColorScheme();
         var (snap, setSnap) = UseState(svc.Snapshot());
+        var (logTick, setLogTick) = UseState(svc.LogVersion);
         var (activeTab, setActiveTab) = UseState(0);
         var (level, setLevel) = UseState("ALL");
         var (keyword, setKeyword) = UseState("");
@@ -21,17 +24,75 @@ public sealed class MainPage : Component
         var (redact, setRedact) = UseState(svc.RedactEnabled);
         var (mirrorCollapsed, setMirrorCollapsed) = UseState(false);
         var (showWireless, setShowWireless) = UseState(false);
+        var (showSettings, setShowSettings) = UseState(false);
+        var (rootGuideDevice, setRootGuideDevice) = UseState<DeviceVm?>(null);
         var (export, setExport) = UseState<ExportVm?>(null);
-        var (themeMode, setThemeMode) = UseState(ElementTheme.Default);
+        var (themeMode, setThemeMode) = UseState(AppSettings.ToElementTheme(svc.Settings.ThemeMode));
 
-        // 轻量 UI 快照定时器：仅拉取快照，不直接读取磁盘；日志暂停时仅冻结日志列表。
+        var matchesSystem = themeMode == ElementTheme.Default
+            || (themeMode == ElementTheme.Dark && systemScheme == ColorScheme.Dark)
+            || (themeMode == ElementTheme.Light && systemScheme == ColorScheme.Light);
+
+        var lastStateVer = UseRef(-1L);
+        var lastLogVer = UseRef(-1L);
+        var lastTickSec = UseRef(-1L);
+        var capturingRef = UseRef(snap.Capturing);
+        var pausedRef = UseRef(paused);
+        capturingRef.Current = snap.Capturing;
+        pausedRef.Current = paused;
+
+        // 同步 WinUI 窗口根主题与系统标题栏主题（修复深色模式三键与弹层不一致问题）
         UseEffect(() =>
         {
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+            var win = window ?? ReactorApp.PrimaryWindow;
+            if (win?.NativeWindow.Content is FrameworkElement rootFe)
+                rootFe.RequestedTheme = themeMode;
+
+            try
+            {
+                if (win?.AppWindow.TitleBar is { } titleBar)
+                {
+                    titleBar.PreferredTheme = themeMode switch
+                    {
+                        ElementTheme.Light => Microsoft.UI.Windowing.TitleBarTheme.Light,
+                        ElementTheme.Dark => Microsoft.UI.Windowing.TitleBarTheme.Dark,
+                        _ => Microsoft.UI.Windowing.TitleBarTheme.UseDefaultAppMode,
+                    };
+                }
+            }
+            catch
+            {
+                // 避免特定窗口初始化时序下 PreferredTheme 抛出 E_INVALIDARG
+            }
+        }, themeMode);
+
+        // 版本号驱动的轻量 UI 刷新定时器：无状态/日志变更且未录制时零重绘。
+        UseEffect(() =>
+        {
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
             timer.Tick += (_, _) =>
             {
                 svc.Poll();
-                setSnap(svc.Snapshot());
+                var sv = svc.StateVersion;
+                var lv = svc.LogVersion;
+                var nowSec = DateTimeOffset.Now.ToUnixTimeSeconds();
+
+                var stateChanged = sv != lastStateVer.Current
+                                   || (capturingRef.Current && nowSec != lastTickSec.Current);
+                var logsChanged = !pausedRef.Current && lv != lastLogVer.Current;
+
+                if (stateChanged || logsChanged)
+                {
+                    lastStateVer.Current = sv;
+                    lastTickSec.Current = nowSec;
+                    setSnap(svc.Snapshot());
+                }
+
+                if (logsChanged)
+                {
+                    lastLogVer.Current = lv;
+                    setLogTick(lv);
+                }
             };
             timer.Start();
             return () => timer.Stop();
@@ -83,8 +144,28 @@ public sealed class MainPage : Component
         {
             svc.SelectLink(tid);
             svc.Poll();
-            var next = svc.Snapshot();
-            setSnap(next);
+            setSnap(svc.Snapshot());
+            if (paused)
+                setFrozenLogs(svc.FilterLogs(level, keyword));
+        }
+
+        void ClickDeviceModel(DeviceVm device)
+        {
+            svc.SelectLink(device.ActiveTransportId);
+            svc.Poll();
+            try
+            {
+                var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                dp.SetText(device.CopySummaryText);
+                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+                svc.SetNotice($"已选中并复制 {device.Model} 基本信息到剪贴板。");
+            }
+            catch (Exception ex)
+            {
+                svc.SetNotice($"已选中 {device.Model}，但复制到剪贴板失败：{ex.Message}", isError: true);
+            }
+            setSnap(svc.Snapshot());
             if (paused)
                 setFrozenLogs(svc.FilterLogs(level, keyword));
         }
@@ -133,43 +214,32 @@ public sealed class MainPage : Component
             setSnap(svc.Snapshot());
         }
 
-        void CycleTheme()
-        {
-            setThemeMode(themeMode switch
-            {
-                ElementTheme.Default => ElementTheme.Light,
-                ElementTheme.Light => ElementTheme.Dark,
-                _ => ElementTheme.Default,
-            });
-        }
-
-        var (themeGlyph, themeLabel) = themeMode switch
-        {
-            ElementTheme.Light => ("\uE706", "浅色"),
-            ElementTheme.Dark => ("\uE708", "深色"),
-            _ => ("\uE790", "自动"),
-        };
-
-        var displayedLogs = paused ? frozenLogs : svc.FilterLogs(level, keyword);
+        var liveFilteredLogs = UseMemo(
+            () => svc.FilterLogs(level, keyword),
+            snap.SelectedTransportId ?? -1,
+            logTick,
+            level,
+            keyword);
+        var displayedLogs = paused ? frozenLogs : liveFilteredLogs;
         var hasDevice = snap.Devices.Count > 0;
 
         var titleBar = (TitleBar("DroidTrace") with
         {
             Subtitle = snap.StatusText,
             RightHeader = HStack(4,
-                Button(HStack(4, UiKit.Glyph(themeGlyph, 12), Caption(themeLabel)), CycleTheme)
+                Button(UiKit.Glyph("\uE701", 14), () => setShowWireless(true))
                     .SubtleButton()
-                    .AutomationName("切换界面主题")
-                    .ToolTip("切换主题：跟随系统 / 浅色 / 深色"),
-                Button(UiKit.Glyph("\uE72C", 12), RefreshDevices)
+                    .AutomationName("无线连接与配对")
+                    .ToolTip("无线连接与配对（mDNS / IP 直连 / 配对码）"),
+                Button(UiKit.Glyph("\uE72C", 14), RefreshDevices)
                     .SubtleButton()
                     .IsEnabled(!snap.IsBusy)
                     .AutomationName("刷新设备列表")
                     .ToolTip("重新扫描已连接的 ADB 设备"),
-                Button(UiKit.Glyph("\uE701", 12), () => setShowWireless(true))
+                Button(UiKit.Glyph("\uE713", 14), () => setShowSettings(true))
                     .SubtleButton()
-                    .AutomationName("打开无线连接与配对")
-                    .ToolTip("无线连接与配对"))
+                    .AutomationName("打开应用设置")
+                    .ToolTip("外观主题、默认采集行为、导出路径与 AI (CLI / MCP) 接入"))
                 .Padding(0, 0, 8, 0),
         }).Grid(row: 0);
 
@@ -196,11 +266,17 @@ public sealed class MainPage : Component
             MirrorPlaceholderPanel.Render(
                 hasDevice,
                 snap.IsBusy,
+                snap.ScreenshotLoading,
                 snap.LastScreenshot,
+                snap.ScreenshotError,
                 mirrorCollapsed,
                 () => setMirrorCollapsed(!mirrorCollapsed),
                 Shot,
-                key => { _ = svc.SendKeyAsync(key); }).Grid(column: 0),
+                err =>
+                {
+                    svc.ReportScreenshotRenderError($"画面解码失败：{err}");
+                    setSnap(svc.Snapshot());
+                }).Grid(column: 0),
             LogViewerPanel.Render(
                 snap,
                 displayedLogs,
@@ -222,7 +298,12 @@ public sealed class MainPage : Component
             columns: [GridSize.Star()],
             rows: [GridSize.Auto, GridSize.Auto, GridSize.Auto, GridSize.Star(), GridSize.Auto],
             titleBar,
-            DeviceStrip.Render(snap, SelectLink, () => setShowWireless(true), RefreshDevices).Grid(row: 1),
+            DeviceStrip.Render(
+                snap,
+                ClickDeviceModel,
+                SelectLink,
+                d => setRootGuideDevice(d),
+                RefreshDevices).Grid(row: 1),
             noticeBanner,
             mainWorkspace,
             CaptureControlBar.Render(
@@ -259,10 +340,44 @@ public sealed class MainPage : Component
                 Component<WirelessConnectDialog, WirelessDialogProps>(
                     new WirelessDialogProps(() => setShowWireless(false))),
                 () => setShowWireless(false))),
+            When(showSettings, () => BuildOverlay(
+                Component<SettingsDialog, SettingsDialogProps>(
+                    new SettingsDialogProps(
+                        () =>
+                        {
+                            setShowSettings(false);
+                            setPreset(svc.Preset);
+                            setRedact(svc.RedactEnabled);
+                            setSnap(svc.Snapshot());
+                        },
+                        setThemeMode)),
+                () => setShowSettings(false))),
+            When(rootGuideDevice is not null, () =>
+            {
+                var latest = snap.Devices.FirstOrDefault(x => x.SerialNo == rootGuideDevice!.SerialNo) ?? rootGuideDevice!;
+                return BuildOverlay(
+                    Component<RootGuideDialog, RootGuideDialogProps>(
+                        new RootGuideDialogProps(latest, () =>
+                        {
+                            setRootGuideDevice(null);
+                            setSnap(svc.Snapshot());
+                        })),
+                    () =>
+                    {
+                        setRootGuideDevice(null);
+                        setSnap(svc.Snapshot());
+                    });
+            }),
             When(export is not null, () => BuildOverlay(
                 Component<ExportResultDialog, ExportDialogProps>(
                     new ExportDialogProps(export!, () => setExport(null))),
-                () => setExport(null))));
+                () => setExport(null))))
+            .RequestedTheme(themeMode)
+            .WithKey($"theme_{themeMode}");
+
+        // 应用主题与系统主题不一致时，用 SolidBackground 遮盖系统 Mica 底色，避免深色白字透出浅色桌面云母
+        if (!matchesSystem)
+            rootLayers = rootLayers.Background(Theme.SolidBackground);
 
         var markerCommand = new Command
         {
@@ -273,7 +388,6 @@ public sealed class MainPage : Component
         };
 
         return CommandHost([markerCommand], rootLayers)
-            .Backdrop(BackdropKind.Mica)
-            .RequestedTheme(themeMode);
+            .Backdrop(BackdropKind.Mica);
     }
 }

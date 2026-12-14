@@ -3,23 +3,18 @@ using DroidTrace.App.WinUI.State;
 
 namespace DroidTrace.App.WinUI.Controls;
 
-/// <summary>原生虚拟化 Logcat 日志列表：固定列对齐、等宽字体、语义错误高亮与零滞后滚动。</summary>
+/// <summary>基于固定行高 VirtualList (ItemsRepeater) 的高性能虚拟化 Logcat 列表，筛选切换零卡顿。</summary>
 public static class VirtualizedLogList
 {
-    [ThreadStatic]
-    private static Style? t_stretchItemStyle;
-
     public static Element LogList(IReadOnlyList<LogRow> rows) =>
-        ListView<LogRow>(
-            rows,
-            keySelector: r => r.Seq.ToString(),
-            viewBuilder: (r, _) => BuildRow(r))
-            .Set(lv =>
-            {
-                t_stretchItemStyle ??= CreateItemStyle();
-                if (!ReferenceEquals(lv.ItemContainerStyle, t_stretchItemStyle))
-                    lv.ItemContainerStyle = t_stretchItemStyle;
-            });
+        VirtualList(
+                itemCount: rows.Count,
+                renderItem: i => i >= 0 && i < rows.Count ? BuildRow(rows[i]) : Empty(),
+                getItemKey: i => i >= 0 && i < rows.Count ? rows[i].Seq.ToString() : i.ToString(),
+                itemHeight: 28,
+                spacing: 2)
+            .HAlign(HorizontalAlignment.Stretch)
+            .VAlign(VerticalAlignment.Stretch);
 
     private static Element BuildRow(LogRow r)
     {
@@ -29,7 +24,6 @@ public static class VirtualizedLogList
         var messageText = Caption(r.Message)
             .FontFamily(UiKit.MonoFont)
             .TextTrimming(TextTrimming.CharacterEllipsis)
-            .ToolTip(r.Message)
             .VAlign(VerticalAlignment.Center);
 
         if (isCritical)
@@ -40,10 +34,9 @@ public static class VirtualizedLogList
         var rowGrid = Grid(
             columns: [GridSize.Px(88), GridSize.Px(36), GridSize.Px(148), GridSize.Star()],
             rows: [GridSize.Auto],
-            UiKit.TabularText(
-                Caption(r.Time)
-                    .Foreground(Theme.SecondaryText)
-                    .FontFamily(UiKit.MonoFont))
+            Caption(r.Time)
+                .Foreground(Theme.SecondaryText)
+                .FontFamily(UiKit.MonoFont)
                 .VAlign(VerticalAlignment.Center)
                 .Grid(column: 0),
             UiKit.LevelChip(r.Level)
@@ -54,7 +47,6 @@ public static class VirtualizedLogList
                 .SemiBold()
                 .FontFamily(UiKit.MonoFont)
                 .TextTrimming(TextTrimming.CharacterEllipsis)
-                .ToolTip(string.IsNullOrEmpty(r.Tag) ? "无 Tag" : r.Tag)
                 .VAlign(VerticalAlignment.Center)
                 .Grid(column: 2),
             messageText.Grid(column: 3))
@@ -62,22 +54,14 @@ public static class VirtualizedLogList
 
         var border = Border(rowGrid)
             .CornerRadius(4)
-            .Padding(8, 4, 8, 4);
+            .Padding(8, 4, 8, 4)
+            .Height(28);
 
         if (isCritical)
             border = border.Background(Theme.SystemCriticalBackground);
         else if (isWarning)
             border = border.Background(Theme.SystemCautionBackground);
 
-        return border.WithKey(r.Seq.ToString());
-    }
-
-    private static Style CreateItemStyle()
-    {
-        var style = new Style(typeof(ListViewItem));
-        style.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
-        style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(0)));
-        style.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, 0d));
-        return style;
+        return border;
     }
 }

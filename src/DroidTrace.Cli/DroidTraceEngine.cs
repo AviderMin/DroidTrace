@@ -1,0 +1,519 @@
+using DroidTrace.Core.Adb;
+using DroidTrace.Core.Capture;
+using DroidTrace.Core.Packager;
+using DroidTrace.Core.Privilege;
+
+namespace DroidTrace.Cli;
+
+public sealed record CliDeviceDto(
+    int TransportId,
+    string Serial,
+    string? SerialNo,
+    string State,
+    string TransportType,
+    string? Model,
+    string? AndroidVersion,
+    string RootStatus,
+    string? RootDetail);
+
+public sealed record CliDeviceInfoDto(
+    int TransportId,
+    string Serial,
+    string SerialNo,
+    string TransportType,
+    string Model,
+    string Manufacturer,
+    string DeviceCode,
+    string AndroidVersion,
+    int SdkVersion,
+    string BuildId,
+    string RootStatus,
+    string? RootDetail,
+    string FormattedSummary);
+
+public sealed record CliProbeDto(
+    int TransportId,
+    string Serial,
+    string CaptureMode,
+    string RootStatus,
+    string? RootDetail,
+    IReadOnlyList<string> EnabledCapabilities,
+    IReadOnlyList<string> PlannedJobs);
+
+public sealed record CliScreenshotDto(
+    int TransportId,
+    string Serial,
+    string FilePath,
+    long Bytes);
+
+public sealed record CliCaptureJobDto(
+    string JobId,
+    string Status,
+    long BytesWritten,
+    long DurationMs,
+    string? ErrorMessage);
+
+public sealed record CliCaptureDto(
+    int TransportId,
+    string Serial,
+    string DeviceModel,
+    string CaptureMode,
+    string Preset,
+    bool Redacted,
+    int DurationSeconds,
+    string ZipPath,
+    long ZipSizeBytes,
+    string SummaryMarkdown,
+    IReadOnlyList<CliCaptureJobDto> Jobs);
+
+public sealed record CliShellDto(
+    int TransportId,
+    string Serial,
+    string Command,
+    string Output);
+
+public sealed record CliTcpIpDto(
+    int TransportId,
+    string Serial,
+    int Port,
+    string? DeviceIp,
+    AdbConnectResult Result);
+
+/// <summary>无 UI 的 DroidTrace 控制引擎，同时驱动 CLI 子命令与 MCP 工具调用。</summary>
+public interface IDroidTraceEngine
+{
+    Task<IReadOnlyList<CliDeviceDto>> ListDevicesAsync(CancellationToken ct = default);
+    Task<CliDeviceInfoDto> GetDeviceInfoAsync(string? deviceSelector, CancellationToken ct = default);
+    Task<CliProbeDto> ProbeDeviceAsync(string? deviceSelector, CancellationToken ct = default);
+    Task<CliScreenshotDto> TakeScreenshotAsync(string? deviceSelector, string? outPath, CancellationToken ct = default);
+    Task<CliCaptureDto> CaptureBugreportAsync(
+        string? deviceSelector,
+        int durationSeconds,
+        CapturePreset preset,
+        bool redact,
+        string? outZipPath,
+        CancellationToken ct = default);
+    Task<CliShellDto> RunShellAsync(string? deviceSelector, string command, CancellationToken ct = default);
+    Task<IReadOnlyList<MdnsService>> DiscoverWirelessAsync(CancellationToken ct = default);
+    Task<AdbConnectResult> ConnectWirelessAsync(string host, int port, CancellationToken ct = default);
+    Task<AdbConnectResult> DisconnectWirelessAsync(string host, int port, CancellationToken ct = default);
+    Task<AdbPairResult> PairWirelessAsync(string host, int port, string code, CancellationToken ct = default);
+    Task<CliTcpIpDto> EnableTcpIpAsync(string? deviceSelector, int port, CancellationToken ct = default);
+}
+
+public sealed class DroidTraceEngine : IDroidTraceEngine
+{
+    private static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    private readonly AdbClient _adb;
+
+    public DroidTraceEngine(AdbClient? adb = null) => _adb = adb ?? new AdbClient();
+
+    public static string DefaultExportDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "DroidTrace",
+        "exports");
+
+    public async Task<IReadOnlyList<CliDeviceDto>> ListDevicesAsync(CancellationToken ct = default)
+    {
+        await _adb.EnsureServerAsync(ct).ConfigureAwait(false);
+        var devices = await _adb.GetDevicesAsync(ct).ConfigureAwait(false);
+
+        var tasks = devices.Select(async d =>
+        {
+            if (!d.IsOnline)
+            {
+                return new CliDeviceDto(
+                    d.TransportId,
+                    d.Serial,
+                    null,
+                    d.State.ToString(),
+                    d.TransportType.ToString(),
+                    d.Model,
+                    null,
+                    RootProbeStatus.Unknown.ToString(),
+                    $"设备当前状态为 {d.State}");
+            }
+
+            string? serialNo = null;
+            string? model = d.Model;
+            string? android = null;
+            try
+            {
+                var raw = await _adb.ShellAsync(
+                    d.TransportId,
+                    "getprop ro.serialno; echo __DTSEP__; getprop ro.product.model; echo __DTSEP__; getprop ro.build.version.release",
+                    ct).ConfigureAwait(false);
+                var parts = raw.Split(["__DTSEP__"], StringSplitOptions.None);
+                if (parts.Length >= 3)
+                {
+                    serialNo = NullIfBlank(parts[0]);
+                    model = NullIfBlank(parts[1]) ?? d.Model;
+                    android = NullIfBlank(parts[2]);
+                }
+            }
+            catch
+            {
+                // 保持基础字段
+            }
+
+            var root = await CapabilityProbe.ProbeRootAsync(_adb, d.TransportId, TimeSpan.FromSeconds(5), ct)
+                .ConfigureAwait(false);
+
+            return new CliDeviceDto(
+                d.TransportId,
+                d.Serial,
+                serialNo ?? d.Serial,
+                d.State.ToString(),
+                d.TransportType.ToString(),
+                model,
+                android,
+                root.Status.ToString(),
+                root.Detail);
+        });
+
+        return await Task.WhenAll(tasks).ConfigureAwait(false);
+    }
+
+    public async Task<CliDeviceInfoDto> GetDeviceInfoAsync(string? deviceSelector, CancellationToken ct = default)
+    {
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var raw = await _adb.ShellAsync(
+            dev.TransportId,
+            "getprop ro.serialno; echo __DTSEP__; getprop ro.product.model; echo __DTSEP__; getprop ro.product.manufacturer; echo __DTSEP__; getprop ro.product.device; echo __DTSEP__; getprop ro.build.version.release; echo __DTSEP__; getprop ro.build.version.sdk; echo __DTSEP__; getprop ro.build.display.id",
+            ct).ConfigureAwait(false);
+        var parts = raw.Split(["__DTSEP__"], StringSplitOptions.None);
+
+        string At(int idx, string fallback = "—")
+            => idx < parts.Length && !string.IsNullOrWhiteSpace(parts[idx]) ? parts[idx].Trim() : fallback;
+
+        var serialNo = At(0, dev.Serial);
+        var model = At(1, dev.Model ?? "Android");
+        var manufacturer = At(2);
+        var deviceCode = At(3, dev.Device ?? "—");
+        var android = At(4);
+        var sdk = int.TryParse(At(5, "0"), out var s) ? s : 0;
+        var buildId = At(6);
+        var root = await CapabilityProbe.ProbeRootAsync(_adb, dev.TransportId, null, ct).ConfigureAwait(false);
+
+        var summary =
+            $"机型：{model} ({manufacturer})\n" +
+            $"代号：{deviceCode}\n" +
+            $"系统：Android {android} (API {sdk})\n" +
+            $"版本：{buildId}\n" +
+            $"序列号：{serialNo}\n" +
+            $"链路：{dev.TransportType} · {dev.Serial} (tid={dev.TransportId})\n" +
+            $"ROOT：{root.Status} ({root.Detail})";
+
+        return new CliDeviceInfoDto(
+            dev.TransportId,
+            dev.Serial,
+            serialNo,
+            dev.TransportType.ToString(),
+            model,
+            manufacturer,
+            deviceCode,
+            android,
+            sdk,
+            buildId,
+            root.Status.ToString(),
+            root.Detail,
+            summary);
+    }
+
+    public async Task<CliProbeDto> ProbeDeviceAsync(string? deviceSelector, CancellationToken ct = default)
+    {
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var root = await CapabilityProbe.ProbeRootAsync(_adb, dev.TransportId, null, ct).ConfigureAwait(false);
+        var hasRoot = root.Status == RootProbeStatus.Granted;
+
+        ICaptureProvider provider = hasRoot
+            ? new AdbSuProvider(_adb, dev.TransportId)
+            : new AdbProvider(_adb, dev.TransportId);
+        var caps = await provider.ProbeAsync(ct).ConfigureAwait(false);
+        var plan = provider.BuildPlan(caps);
+
+        return new CliProbeDto(
+            dev.TransportId,
+            dev.Serial,
+            caps.Mode.ToString(),
+            root.Status.ToString(),
+            root.Detail,
+            caps.Enabled.Select(c => c.ToString()).OrderBy(x => x).ToArray(),
+            plan.Jobs.Select(j => $"{j.Id} -> {j.RelativePath}").ToArray());
+    }
+
+    public async Task<CliScreenshotDto> TakeScreenshotAsync(string? deviceSelector, string? outPath, CancellationToken ct = default)
+    {
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var target = string.IsNullOrWhiteSpace(outPath)
+            ? Path.Combine(DefaultExportDirectory, $"shot_{DateTime.Now:yyyyMMdd_HHmmss_fff}.png")
+            : Path.GetFullPath(outPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+
+        var stream = await _adb.ExecOutAsync(dev.TransportId, "screencap -p", ct).ConfigureAwait(false);
+        await using (stream.ConfigureAwait(false))
+        await using (var fs = File.Create(target))
+            await stream.CopyToAsync(fs, ct).ConfigureAwait(false);
+
+        if (!IsValidPng(target))
+        {
+            try { File.Delete(target); } catch { }
+            throw new InvalidOperationException("设备未返回有效的 PNG 截图（可能处于锁屏或受 FLAG_SECURE 保护页面）。");
+        }
+
+        return new CliScreenshotDto(dev.TransportId, dev.Serial, target, new FileInfo(target).Length);
+    }
+
+    public async Task<CliCaptureDto> CaptureBugreportAsync(
+        string? deviceSelector,
+        int durationSeconds,
+        CapturePreset preset,
+        bool redact,
+        string? outZipPath,
+        CancellationToken ct = default)
+    {
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var seconds = Math.Clamp(durationSeconds, 1, 600);
+
+        var facts = await CapabilityProbe.DetectAsync(_adb, dev.TransportId, null, ct).ConfigureAwait(false);
+        ICaptureProvider provider = facts.HasRoot
+            ? new AdbSuProvider(_adb, dev.TransportId)
+            : new AdbProvider(_adb, dev.TransportId);
+        var caps = await provider.ProbeAsync(ct).ConfigureAwait(false);
+        var plan = CapturePresetFilter.Apply(provider.BuildPlan(caps), preset);
+
+        var workDir = Path.Combine(Path.GetTempPath(), $"droidtrace_cli_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(workDir);
+        var startedAt = DateTimeOffset.Now;
+
+        try
+        {
+            var runner = new CaptureRunner(_adb, dev.TransportId, workDir);
+            using var durationCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            durationCts.CancelAfter(TimeSpan.FromSeconds(seconds));
+
+            try
+            {
+                await runner.RunAsync(plan, null, durationCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // 到达预设抓取时长，正常结束并继续打包
+            }
+
+            ct.ThrowIfCancellationRequested();
+
+            var props = ReadProps(Path.Combine(workDir, "dumps", "props.txt"));
+            string G(string k, string fallback = "—") => props.TryGetValue(k, out var v) && !string.IsNullOrWhiteSpace(v) ? v : fallback;
+            var serialNo = G("ro.serialno", dev.Serial);
+
+            var device = new DeviceSummary(
+                G("ro.product.model", dev.Model ?? "—"),
+                G("ro.product.manufacturer", "—"),
+                G("ro.build.version.release", "—"),
+                int.TryParse(G("ro.build.version.sdk", "0"), out var sdk) ? sdk : 0,
+                G("ro.build.display.id", "—"),
+                G("ro.kernel.version", "—"),
+                serialNo,
+                dev.TransportType.ToString(),
+                $"{dev.Serial} / tid={dev.TransportId}");
+
+            var files = Directory.Exists(workDir)
+                ? Directory.GetFiles(workDir, "*", SearchOption.AllDirectories)
+                    .Select(f => Path.GetRelativePath(workDir, f)).ToArray()
+                : Array.Empty<string>();
+
+            var stoppedAt = DateTimeOffset.Now;
+            var summary = new CaptureSummary
+            {
+                Title = "DroidTrace 诊断报告",
+                Mode = caps.Mode,
+                Device = device,
+                StartedAt = startedAt,
+                StoppedAt = stoppedAt,
+                Files = files,
+                JobResults = runner.Results,
+                Markers = Array.Empty<TimelineMarker>(),
+            };
+
+            var manifestFiles = new List<ManifestFile>();
+            foreach (var f in files)
+            {
+                var full = Path.Combine(workDir, f);
+                if (File.Exists(full))
+                    manifestFiles.Add(await ManifestBuilder.DescribeFileAsync(f, full, ct).ConfigureAwait(false));
+            }
+            var manifest = ManifestBuilder.Build(device, caps.Mode, startedAt, stoppedAt,
+                caps.Enabled, manifestFiles, runner.Results);
+            var summaryMd = SummaryBuilder.Build(summary);
+
+            var targetZip = string.IsNullOrWhiteSpace(outZipPath)
+                ? Path.Combine(DefaultExportDirectory, $"DroidTrace_{DateTime.Now:yyyyMMdd_HHmmss}.zip")
+                : Path.GetFullPath(outZipPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(targetZip)!);
+
+            var options = redact ? new RedactionOptions(Literals: new[] { serialNo }) : RedactionOptions.None;
+            var zipPath = await new ZipPackager(options).PackageAsync(workDir, targetZip, new Dictionary<string, string>
+            {
+                ["summary.md"] = summaryMd,
+                ["manifest.json"] = ManifestBuilder.Serialize(manifest),
+            }, ct).ConfigureAwait(false);
+
+            var jobs = runner.Results
+                .OrderBy(r => r.JobId)
+                .Select(r => new CliCaptureJobDto(r.JobId, r.Status.ToString(), r.BytesWritten, r.DurationMs, r.ErrorMessage))
+                .ToArray();
+
+            return new CliCaptureDto(
+                dev.TransportId,
+                dev.Serial,
+                device.Model,
+                caps.Mode.ToString(),
+                preset.ToString(),
+                redact,
+                seconds,
+                zipPath,
+                File.Exists(zipPath) ? new FileInfo(zipPath).Length : 0,
+                summaryMd,
+                jobs);
+        }
+        finally
+        {
+            try { Directory.Delete(workDir, true); } catch { }
+        }
+    }
+
+    public async Task<CliShellDto> RunShellAsync(string? deviceSelector, string command, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(command))
+            throw new ArgumentException("shell 命令不能为空。", nameof(command));
+
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var output = await _adb.ShellAsync(dev.TransportId, command, ct).ConfigureAwait(false);
+        return new CliShellDto(dev.TransportId, dev.Serial, command, output);
+    }
+
+    public async Task<IReadOnlyList<MdnsService>> DiscoverWirelessAsync(CancellationToken ct = default)
+    {
+        await _adb.EnsureServerAsync(ct).ConfigureAwait(false);
+        return await _adb.ListMdnsServicesAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<AdbConnectResult> ConnectWirelessAsync(string host, int port, CancellationToken ct = default)
+    {
+        await _adb.EnsureServerAsync(ct).ConfigureAwait(false);
+        return await _adb.ConnectAsync(host, port, ct).ConfigureAwait(false);
+    }
+
+    public async Task<AdbConnectResult> DisconnectWirelessAsync(string host, int port, CancellationToken ct = default)
+    {
+        await _adb.EnsureServerAsync(ct).ConfigureAwait(false);
+        return await _adb.DisconnectAsync(host, port, ct).ConfigureAwait(false);
+    }
+
+    public async Task<AdbPairResult> PairWirelessAsync(string host, int port, string code, CancellationToken ct = default)
+    {
+        await _adb.EnsureServerAsync(ct).ConfigureAwait(false);
+        return await _adb.PairAsync(host, port, code, ct).ConfigureAwait(false);
+    }
+
+    public async Task<CliTcpIpDto> EnableTcpIpAsync(string? deviceSelector, int port, CancellationToken ct = default)
+    {
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var result = await _adb.EnableTcpIpAsync(dev.TransportId, port, ct).ConfigureAwait(false);
+        string? ip = null;
+        if (result.IsSuccess)
+        {
+            ip = await _adb.GetDeviceIpAsync(dev.TransportId, ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(ip))
+            {
+                try { await _adb.ConnectAsync(ip, port, ct).ConfigureAwait(false); } catch { }
+            }
+        }
+        return new CliTcpIpDto(dev.TransportId, dev.Serial, port, ip, result);
+    }
+
+    private async Task<AdbDevice> ResolveDeviceAsync(string? selector, CancellationToken ct)
+    {
+        await _adb.EnsureServerAsync(ct).ConfigureAwait(false);
+        var online = (await _adb.GetDevicesAsync(ct).ConfigureAwait(false))
+            .Where(d => d.IsOnline)
+            .ToArray();
+
+        if (online.Length == 0)
+            throw new InvalidOperationException("未检测到在线 Android 设备（请检查 USB 调试或无线连接）。");
+
+        if (string.IsNullOrWhiteSpace(selector))
+        {
+            if (online.Length == 1)
+                return online[0];
+            var list = string.Join(", ", online.Select(d => $"{d.TransportId}:{d.Serial}({d.Model ?? "?"})"));
+            throw new InvalidOperationException($"当前有 {online.Length} 台设备在线，请通过 device 参数指定 transport_id 或序列号：{list}");
+        }
+
+        var key = selector.Trim();
+        if (int.TryParse(key, out var tid))
+        {
+            var byTid = online.FirstOrDefault(d => d.TransportId == tid);
+            if (byTid is not null)
+                return byTid;
+        }
+
+        var bySerial = online.FirstOrDefault(d => string.Equals(d.Serial, key, StringComparison.OrdinalIgnoreCase));
+        if (bySerial is not null)
+            return bySerial;
+
+        foreach (var d in online)
+        {
+            try
+            {
+                var sn = (await _adb.ShellAsync(d.TransportId, "getprop ro.serialno", ct).ConfigureAwait(false)).Trim();
+                if (string.Equals(sn, key, StringComparison.OrdinalIgnoreCase))
+                    return d;
+            }
+            catch
+            {
+                // ignore
+            }
+        }
+
+        throw new InvalidOperationException($"未找到匹配 '{selector}' 的在线设备。");
+    }
+
+    private static string? NullIfBlank(string s)
+    {
+        var t = s.Trim();
+        return string.IsNullOrWhiteSpace(t) ? null : t;
+    }
+
+    private static bool IsValidPng(string path)
+    {
+        var fi = new FileInfo(path);
+        if (!fi.Exists || fi.Length < 8)
+            return false;
+        Span<byte> header = stackalloc byte[8];
+        using var fs = File.OpenRead(path);
+        return fs.Read(header) >= 8 && header.SequenceEqual(PngSignature);
+    }
+
+    private static Dictionary<string, string> ReadProps(string path)
+    {
+        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!File.Exists(path))
+            return dict;
+        foreach (var line in File.ReadLines(path))
+        {
+            var l = line.Trim();
+            if (!l.StartsWith('['))
+                continue;
+            var close = l.IndexOf(']');
+            if (close <= 1)
+                continue;
+            var key = l[1..close];
+            var rest = l[(close + 1)..].Trim();
+            if (rest.StartsWith('[') && rest.EndsWith(']'))
+                dict[key] = rest[1..^1];
+        }
+        return dict;
+    }
+}

@@ -1,5 +1,5 @@
 using DroidTrace.Core.Adb;
-using DroidTrace.Core.Capture;
+using DroidTrace.Core.Privilege;
 
 namespace DroidTrace.App.WinUI.State;
 
@@ -19,6 +19,9 @@ public sealed record DeviceVm(
     string Model,
     string Android,
     string ModeBadge,
+    RootProbeStatus RootStatus,
+    string? RootDetail,
+    string CopySummaryText,
     int ActiveTransportId,
     string Endpoint,
     AdbTransportType SelectedLink,
@@ -42,6 +45,8 @@ public sealed record UiSnapshot(
     int MarkerCount,
     IReadOnlyList<MarkerVm> Markers,
     string? LastScreenshot,
+    bool ScreenshotLoading,
+    string? ScreenshotError,
     int TotalLogCount,
     IReadOnlyList<LogRow> Logs,
     IReadOnlyList<JobVm> Jobs,
@@ -60,6 +65,8 @@ public sealed record UiSnapshot(
         0,
         0,
         Array.Empty<MarkerVm>(),
+        null,
+        false,
         null,
         0,
         Array.Empty<LogRow>(),

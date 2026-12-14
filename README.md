@@ -21,9 +21,10 @@ DroidTrace.slnx
 │  ├─ DroidTrace.Core.Capture    # Channel 管线、环形缓冲、日志解析、异常监听、时钟对齐、打点
 │  ├─ DroidTrace.Core.Scrcpy     # scrcpy 5.1 生命周期、启动参数、输入注入模型（硬解 TODO）
 │  ├─ DroidTrace.Core.Packager   # 流式脱敏、summary.md、manifest.json、异步 ZIP 归档
-│  └─ DroidTrace.App.WinUI       # WinUI 3 + Reactor MVU 界面壳
+│  ├─ DroidTrace.Cli             # 跨平台命令行与标准 MCP (stdio) AI 控制服务端
+│  └─ DroidTrace.App.WinUI       # WinUI 3 + Reactor MVU 桌面端（含设置/ROOT指引/主题）
 ├─ tests/
-│  └─ DroidTrace.Tests           # MSTest 单元测试（30 项）
+│  └─ DroidTrace.Tests           # MSTest 单元测试
 ├─ docs/ARCHITECTURE.md
 └─ Directory.Build.props
 ```
@@ -91,3 +92,34 @@ $env:DROIDTRACE_ADB = "D:\Applications\Android-SDK\platform-tools\adb.exe"
 - 非打包 · 自包含（免全局运行时；本机 WinAppSDK 2.7.2 自包含激活存在 0x80040111，待修复）：
   `dotnet run --project src/DroidTrace.App.WinUI -p:DroidTraceSelfContained=true`
 - MSIX 打包构建：`dotnet build src/DroidTrace.App.WinUI -p:DroidTracePackaged=true`
+
+## CLI 与 MCP AI 控制接入（`DroidTrace.Cli`）
+
+构建后会生成 `droidtrace.exe`，支持命令行自动化调用与标准 Model Context Protocol (`stdio`)：
+
+```powershell
+# 查看在线设备与 ROOT(su) 探测状态
+dotnet run --project src/DroidTrace.Cli -- devices --json
+
+# 抓取 15 秒日志/堆栈并打包脱敏 ZIP
+dotnet run --project src/DroidTrace.Cli -- capture -t 15 -p max --json
+
+# 截图并输出路径
+dotnet run --project src/DroidTrace.Cli -- screenshot --json
+
+# 启动 MCP stdio 服务端（供 Claude Desktop / Cursor / Antigravity 等接入）
+dotnet run --project src/DroidTrace.Cli -- mcp
+```
+
+MCP 客户端配置示例（也可直接在桌面端右上角「设置」弹窗中一键复制）：
+
+```json
+{
+  "mcpServers": {
+    "droidtrace": {
+      "command": "D:\\Projects\\Github\\DroidTrace\\src\\DroidTrace.Cli\\bin\\Debug\\net10.0\\droidtrace.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```

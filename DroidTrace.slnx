@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/DroidTrace.App.WinUI/DroidTrace.App.WinUI.csproj" />
+    <Project Path="src/DroidTrace.Cli/DroidTrace.Cli.csproj" />
     <Project Path="src/DroidTrace.Core.Adb/DroidTrace.Core.Adb.csproj" />
     <Project Path="src/DroidTrace.Core.Capture/DroidTrace.Core.Capture.csproj" />
     <Project Path="src/DroidTrace.Core.Packager/DroidTrace.Core.Packager.csproj" />

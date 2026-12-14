@@ -1,16 +1,18 @@
 namespace DroidTrace.App.WinUI.Components;
 
-/// <summary>左侧设备画面与快捷物理反控面板：支持真实截图预览、物理键注入与折叠让位给日志。</summary>
+/// <summary>左侧设备画面面板：实时截图预览（自动首帧/手动刷新/F9 打点联动）与单侧折叠。</summary>
 public static class MirrorPlaceholderPanel
 {
     public static Element Render(
         bool hasDevice,
         bool isBusy,
+        bool screenshotLoading,
         string? lastShot,
+        string? screenshotError,
         bool collapsed,
         Action toggleCollapse,
         Action onScreenshot,
-        Action<string> onKey)
+        Action<string> onImageFailed)
     {
         if (collapsed)
         {
@@ -19,7 +21,7 @@ public static class MirrorPlaceholderPanel
                     Button(UiKit.Glyph("\uE76C"), toggleCollapse)
                         .SubtleButton()
                         .AutomationName("展开设备画面面板")
-                        .ToolTip("展开设备画面与快捷按键"),
+                        .ToolTip("展开设备画面预览"),
                     UiKit.Glyph("\uE8EA", 16)
                         .Foreground(Theme.SecondaryText)
                         .HAlign(HorizontalAlignment.Center))
@@ -27,6 +29,10 @@ public static class MirrorPlaceholderPanel
                 padding: 8)
                 .Width(56);
         }
+
+        var shotBtnContent = screenshotLoading
+            ? HStack(8, ProgressRing().IsActive(true).Size(14, 14), TextBlock("截屏中…"))
+            : HStack(8, UiKit.Glyph("\uE722"), TextBlock("刷新画面"));
 
         var header = Grid(
             columns: [GridSize.Star(), GridSize.Auto, GridSize.Auto],
@@ -36,10 +42,10 @@ public static class MirrorPlaceholderPanel
                 BodyStrong("设备画面").VAlign(VerticalAlignment.Center))
                 .VAlign(VerticalAlignment.Center)
                 .Grid(column: 0),
-            Button(HStack(8, UiKit.Glyph("\uE722"), TextBlock("截屏")), onScreenshot)
-                .IsEnabled(hasDevice && !isBusy)
-                .AutomationName("截取设备画面")
-                .ToolTip("获取当前真机屏幕截图")
+            Button(shotBtnContent, onScreenshot)
+                .IsEnabled(hasDevice && !isBusy && !screenshotLoading)
+                .AutomationName("刷新设备画面")
+                .ToolTip("通过 ADB screencap 获取当前真机屏幕画面")
                 .Grid(column: 1),
             Button(UiKit.Glyph("\uE76B"), toggleCollapse)
                 .SubtleButton()
@@ -52,37 +58,61 @@ public static class MirrorPlaceholderPanel
         Element viewportBody;
         if (hasShotFile)
         {
+            var fullPath = Path.GetFullPath(lastShot!);
+            var fileUri = new Uri(fullPath).AbsoluteUri;
+
             viewportBody = Grid(
                 columns: [GridSize.Star()],
                 rows: [GridSize.Star(), GridSize.Auto],
-                (Image(lastShot!) with { Stretch = "Uniform" })
-                    .AutomationName("设备最新截图预览")
-                    .Center()
-                    .WithKey(lastShot!)
+                (Image(fileUri) with { Stretch = "Uniform" })
+                    .AutomationName("设备屏幕预览图")
+                    .HAlign(HorizontalAlignment.Stretch)
+                    .VAlign(VerticalAlignment.Stretch)
+                    .ImageFailed(onImageFailed)
+                    .Set(img =>
+                    {
+                        if (!Equals(img.Tag, fullPath))
+                        {
+                            img.Tag = fullPath;
+                            img.Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform;
+                            var bmp = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage
+                            {
+                                CreateOptions = Microsoft.UI.Xaml.Media.Imaging.BitmapCreateOptions.IgnoreImageCache,
+                                UriSource = new Uri(fullPath),
+                            };
+                            img.Source = bmp;
+                        }
+                    })
+                    .WithKey(fullPath)
                     .Grid(row: 0),
-                Caption(Path.GetFileName(lastShot!))
-                    .Foreground(Theme.SecondaryText)
-                    .FontFamily(UiKit.MonoFont)
-                    .TextTrimming(TextTrimming.CharacterEllipsis)
-                    .ToolTip(lastShot!)
-                    .HAlign(HorizontalAlignment.Center)
+                Grid(
+                    columns: [GridSize.Star()],
+                    rows: [GridSize.Auto],
+                    Caption(string.IsNullOrWhiteSpace(screenshotError) ? Path.GetFileName(fullPath) : screenshotError)
+                        .Foreground(string.IsNullOrWhiteSpace(screenshotError) ? Theme.SecondaryText : Theme.SystemCritical)
+                        .FontFamily(UiKit.MonoFont)
+                        .TextTrimming(TextTrimming.CharacterEllipsis)
+                        .ToolTip(fullPath)
+                        .HAlign(HorizontalAlignment.Center))
                     .Grid(row: 1))
                 .Set(g => g.RowSpacing = 8);
         }
         else
         {
             viewportBody = VStack(12,
-                UiKit.Glyph("\uE8EA", 32)
-                    .Foreground(Theme.SecondaryText)
+                screenshotLoading
+                    ? ProgressRing().IsActive(true).Size(32, 32).HAlign(HorizontalAlignment.Center)
+                    : UiKit.Glyph("\uE8EA", 32).Foreground(Theme.SecondaryText).HAlign(HorizontalAlignment.Center),
+                BodyStrong(screenshotLoading ? "正在截取真机画面…" : "暂无画面预览")
                     .HAlign(HorizontalAlignment.Center),
-                BodyStrong("暂无画面预览")
-                    .HAlign(HorizontalAlignment.Center),
-                Caption("点击右上角「截屏」或抓取期间按 F9 打点，即可在此预览高清画面。\nSprint 3 将接入 Scrcpy 实时投屏与 MP4 无损直录。")
-                    .Foreground(Theme.SecondaryText)
+                Caption(!string.IsNullOrWhiteSpace(screenshotError)
+                    ? screenshotError!
+                    : "设备连接后将自动获取首帧画面，也可随时点击右上角「刷新画面」或按 F9 打点同步预览。")
+                    .Foreground(string.IsNullOrWhiteSpace(screenshotError) ? Theme.SecondaryText : Theme.SystemCritical)
                     .TextAlignment(TextAlignment.Center)
                     .TextWrapping(TextWrapping.WrapWholeWords),
-                hasDevice
-                    ? Button(HStack(8, UiKit.Glyph("\uE722"), TextBlock("立即截屏")), onScreenshot)
+                hasDevice && !screenshotLoading
+                    ? Button(HStack(8, UiKit.Glyph("\uE722"), TextBlock("立即截屏预览")), onScreenshot)
                         .AccentButton()
                         .IsEnabled(!isBusy)
                         .HAlign(HorizontalAlignment.Center)
@@ -98,35 +128,13 @@ public static class MirrorPlaceholderPanel
             .CornerRadius(8)
             .Padding(8);
 
-        var keys = Grid(
-            columns: [GridSize.Star(), GridSize.Star(), GridSize.Star(), GridSize.Star()],
-            rows: [GridSize.Auto],
-            KeyButton("\uE72B", "返回", () => onKey("back"), hasDevice && !isBusy).Grid(column: 0),
-            KeyButton("\uE80F", "主页", () => onKey("home"), hasDevice && !isBusy).Grid(column: 1),
-            KeyButton("\uE737", "任务", () => onKey("recents"), hasDevice && !isBusy).Grid(column: 2),
-            KeyButton("\uE7E8", "电源", () => onKey("power"), hasDevice && !isBusy).Grid(column: 3))
-            .Set(g => g.ColumnSpacing = 8);
-
         return UiKit.PanelCard(
             Grid(
                 columns: [GridSize.Star()],
-                rows: [GridSize.Auto, GridSize.Star(), GridSize.Auto],
+                rows: [GridSize.Auto, GridSize.Star()],
                 header.Grid(row: 0),
-                viewport.Grid(row: 1),
-                keys.Grid(row: 2))
+                viewport.Grid(row: 1))
                 .Set(g => g.RowSpacing = 12),
             padding: 12);
     }
-
-    private static Element KeyButton(string glyph, string label, Action onClick, bool enabled) =>
-        Button(
-            VStack(4,
-                UiKit.Glyph(glyph, 14).HAlign(HorizontalAlignment.Center),
-                Caption(label).HAlign(HorizontalAlignment.Center)),
-            onClick)
-            .IsEnabled(enabled)
-            .HAlign(HorizontalAlignment.Stretch)
-            .Padding(4, 8, 4, 8)
-            .AutomationName($"发送 {label} 按键")
-            .ToolTip($"向设备发送 {label} 物理按键");
 }
