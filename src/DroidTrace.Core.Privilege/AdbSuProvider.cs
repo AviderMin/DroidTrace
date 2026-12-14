@@ -24,8 +24,12 @@ public sealed class AdbSuProvider : ICaptureProvider
 
     public CapturePlan BuildPlan(CaptureCapabilities capabilities)
     {
-        // Root 复用标准 ADB 的文本采集，再叠加 root 专属能力。
-        var adbJobs = new AdbProvider(_client, _transportId).BuildPlan(capabilities).Jobs.ToList();
+        // Root 复用标准 ADB 的文本采集，再叠加 root 专属能力；性能采样升级为 root 模式以读取受限节点。
+        var adbJobs = new AdbProvider(_client, _transportId).BuildPlan(capabilities).Jobs
+            .Select(j => j.Id == "perf_metrics"
+                ? j with { Source = new PerfStreamCommand(UseRoot: true) }
+                : j)
+            .ToList();
         var jobs = new List<CaptureJob>(adbJobs);
 
         if (capabilities.Has(Capability.KernelLog))

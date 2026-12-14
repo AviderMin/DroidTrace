@@ -77,6 +77,14 @@ public sealed class McpServer
                 ["command"] = StrProp("要执行的 shell 命令（例如 getprop ro.build.fingerprint 或 dumpsys activity top）。"),
             }, required: ["command"])),
         new(
+            "get_perf_snapshot",
+            "采集目标 Android 设备的实时帧率 (FPS) 与 CPU / GPU / DDR 频率快照（支持连续 N 次 1Hz 采样与均值/峰值统计）。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+                ["samples"] = IntProp("连续采样次数（1~30，默认 1 次，约 1 次/秒）。", 1),
+            })),
+        new(
             "wireless_discover",
             "扫描局域网内正在广播的 Android 无线调试 mDNS 服务（连接端口与配对端口）。",
             ObjSchema(new Dictionary<string, object>())),
@@ -234,6 +242,11 @@ public sealed class McpServer
                 "run_adb_shell" => await _engine.RunShellAsync(
                     GetStr(args, "device"),
                     RequireStr(args, "command"),
+                    ct).ConfigureAwait(false),
+                "get_perf_snapshot" => await _engine.GetPerfSnapshotAsync(
+                    GetStr(args, "device"),
+                    GetInt(args, "samples", 1),
+                    1,
                     ct).ConfigureAwait(false),
                 "wireless_discover" => await _engine.DiscoverWirelessAsync(ct).ConfigureAwait(false),
                 "wireless_connect" => await _engine.ConnectWirelessAsync(

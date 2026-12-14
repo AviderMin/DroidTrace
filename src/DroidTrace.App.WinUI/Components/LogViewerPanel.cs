@@ -21,15 +21,19 @@ public static class LogViewerPanel
     public static Element Render(
         UiSnapshot snap,
         IReadOnlyList<LogRow> filteredLogs,
+        PerfSnapshotVm perf,
         int activeTab,
         string level,
         string keyword,
         bool paused,
+        bool perfPaused,
         Action<int> setActiveTab,
         Action<string> setLevel,
         Action<string> setKeyword,
         Action<bool> setPaused,
+        Action<bool> setPerfPaused,
         Action onClearLogs,
+        Action onClearPerf,
         Action<string> onPreviewScreenshot)
     {
         var tabs = SelectorBar(
@@ -37,6 +41,7 @@ public static class LogViewerPanel
                 SelectorBarItem("实时日志"),
                 SelectorBarItem($"采集任务 ({snap.Jobs.Count})"),
                 SelectorBarItem($"打点记录 ({snap.Markers.Count})"),
+                SelectorBarItem("性能监控"),
             ],
             activeTab,
             setActiveTab);
@@ -45,6 +50,7 @@ public static class LogViewerPanel
         {
             1 => $"{snap.Jobs.Count(j => j.Status == "Succeeded")}/{snap.Jobs.Count} 项完成",
             2 => $"共 {snap.Markers.Count} 个时间轴节点",
+            3 => $"{perf.Samples.Count:N0} 次采样",
             _ => $"{filteredLogs.Count:N0} / {snap.TotalLogCount:N0} 行",
         };
 
@@ -61,6 +67,7 @@ public static class LogViewerPanel
         {
             1 => BuildJobsView(snap.Jobs),
             2 => BuildMarkersView(snap.Markers, onPreviewScreenshot),
+            3 => PerfMonitorPanel.Render(snap.Devices.Count > 0, perf, perfPaused, setPerfPaused, onClearPerf),
             _ => BuildLogsView(snap, filteredLogs, level, keyword, paused, setLevel, setKeyword, setPaused, onClearLogs),
         };
 
@@ -91,7 +98,7 @@ public static class LogViewerPanel
             var btn = Button(item.Label, () => setLevel(item.Key))
                 .Padding(8, 4, 8, 4)
                 .AutomationName($"筛选日志级别 {item.Label}");
-            return (isSelected ? btn.AccentButton() : btn).WithKey(item.Key);
+            return (isSelected ? btn.AccentButton() : btn).WithKey($"{item.Key}_{isSelected}");
         }).ToArray<Element?>();
 
         var toolbar = FlexRow(

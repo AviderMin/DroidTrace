@@ -15,11 +15,14 @@ public sealed class MainPage : Component
         var systemScheme = UseColorScheme();
         var (snap, setSnap) = UseState(svc.Snapshot());
         var (logTick, setLogTick) = UseState(svc.LogVersion);
+        var (perfTick, setPerfTick) = UseState(svc.PerfVersion);
         var (activeTab, setActiveTab) = UseState(0);
         var (level, setLevel) = UseState("ALL");
         var (keyword, setKeyword) = UseState("");
         var (paused, setPaused) = UseState(false);
+        var (perfPaused, setPerfPaused) = UseState(false);
         var (frozenLogs, setFrozenLogs) = UseState<IReadOnlyList<LogRow>>(Array.Empty<LogRow>());
+        var (frozenPerf, setFrozenPerf) = UseState(PerfSnapshotVm.Empty);
         var (preset, setPreset) = UseState(svc.Preset);
         var (redact, setRedact) = UseState(svc.RedactEnabled);
         var (mirrorCollapsed, setMirrorCollapsed) = UseState(false);
@@ -35,11 +38,16 @@ public sealed class MainPage : Component
 
         var lastStateVer = UseRef(-1L);
         var lastLogVer = UseRef(-1L);
+        var lastPerfVer = UseRef(-1L);
         var lastTickSec = UseRef(-1L);
         var capturingRef = UseRef(snap.Capturing);
         var pausedRef = UseRef(paused);
+        var perfPausedRef = UseRef(perfPaused);
+        var activeTabRef = UseRef(activeTab);
         capturingRef.Current = snap.Capturing;
         pausedRef.Current = paused;
+        perfPausedRef.Current = perfPaused;
+        activeTabRef.Current = activeTab;
 
         // 同步 WinUI 窗口根主题与系统标题栏主题（修复深色模式三键与弹层不一致问题）
         UseEffect(() =>
@@ -75,11 +83,13 @@ public sealed class MainPage : Component
                 svc.Poll();
                 var sv = svc.StateVersion;
                 var lv = svc.LogVersion;
+                var pv = svc.PerfVersion;
                 var nowSec = DateTimeOffset.Now.ToUnixTimeSeconds();
 
                 var stateChanged = sv != lastStateVer.Current
                                    || (capturingRef.Current && nowSec != lastTickSec.Current);
                 var logsChanged = !pausedRef.Current && lv != lastLogVer.Current;
+                var perfChanged = activeTabRef.Current == 3 && !perfPausedRef.Current && pv != lastPerfVer.Current;
 
                 if (stateChanged || logsChanged)
                 {
@@ -92,6 +102,12 @@ public sealed class MainPage : Component
                 {
                     lastLogVer.Current = lv;
                     setLogTick(lv);
+                }
+
+                if (perfChanged)
+                {
+                    lastPerfVer.Current = pv;
+                    setPerfTick(pv);
                 }
             };
             timer.Start();
@@ -147,6 +163,8 @@ public sealed class MainPage : Component
             setSnap(svc.Snapshot());
             if (paused)
                 setFrozenLogs(svc.FilterLogs(level, keyword));
+            if (perfPaused)
+                setFrozenPerf(svc.GetPerfSnapshot());
         }
 
         void ClickDeviceModel(DeviceVm device)
@@ -168,6 +186,8 @@ public sealed class MainPage : Component
             setSnap(svc.Snapshot());
             if (paused)
                 setFrozenLogs(svc.FilterLogs(level, keyword));
+            if (perfPaused)
+                setFrozenPerf(svc.GetPerfSnapshot());
         }
 
         void UpdateLevel(string nextLevel)
@@ -199,6 +219,34 @@ public sealed class MainPage : Component
             setSnap(svc.Snapshot());
         }
 
+        void SelectWorkspaceTab(int nextTab)
+        {
+            setActiveTab(nextTab);
+            if (nextTab == 3 && !perfPaused)
+            {
+                var pv = svc.PerfVersion;
+                lastPerfVer.Current = pv;
+                setPerfTick(pv);
+            }
+        }
+
+        void TogglePerfPaused(bool nextPaused)
+        {
+            if (nextPaused)
+                setFrozenPerf(svc.GetPerfSnapshot());
+            setPerfPaused(nextPaused);
+        }
+
+        void ClearPerf()
+        {
+            svc.ClearPerfSamples();
+            var pv = svc.PerfVersion;
+            lastPerfVer.Current = pv;
+            setPerfTick(pv);
+            if (perfPaused)
+                setFrozenPerf(svc.GetPerfSnapshot());
+        }
+
         void JumpToErrors()
         {
             setPaused(false);
@@ -221,6 +269,11 @@ public sealed class MainPage : Component
             level,
             keyword);
         var displayedLogs = paused ? frozenLogs : liveFilteredLogs;
+        var livePerf = UseMemo(
+            () => svc.GetPerfSnapshot(),
+            snap.SelectedTransportId ?? -1,
+            perfTick);
+        var displayedPerf = perfPaused ? frozenPerf : livePerf;
         var hasDevice = snap.Devices.Count > 0;
 
         var titleBar = (TitleBar("DroidTrace") with
@@ -280,15 +333,19 @@ public sealed class MainPage : Component
             LogViewerPanel.Render(
                 snap,
                 displayedLogs,
+                displayedPerf,
                 activeTab,
                 level,
                 keyword,
                 paused,
-                setActiveTab,
+                perfPaused,
+                SelectWorkspaceTab,
                 UpdateLevel,
                 UpdateKeyword,
                 TogglePaused,
+                TogglePerfPaused,
                 ClearLogs,
+                ClearPerf,
                 PreviewScreenshot).Grid(column: 1))
             .Set(g => g.ColumnSpacing = 12)
             .Padding(12, 4, 12, 8)

@@ -50,6 +50,10 @@ public sealed class AdbProvider : ICaptureProvider
             jobs.Add(new CaptureJob("logcat_radio", CaptureKind.Other, "logs/logcat_radio.txt",
                 new ExecOutCommand("logcat -b radio -v threadtime")));
 
+        if (capabilities.Has(Capability.PerfTelemetry))
+            jobs.Add(new CaptureJob("perf_metrics", CaptureKind.PerfMetrics, "perf/perf_metrics.csv",
+                new PerfStreamCommand(UseRoot: false)));
+
         return new CapturePlan(jobs);
     }
 }

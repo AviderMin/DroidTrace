@@ -15,6 +15,7 @@ public static class CapabilityMatrix
         Capability.Dropbox,      // 经 dumpsys dropbox / bugreport 间接提取
         Capability.Bugreport,
         Capability.ScreenRecord, // 降级为分段 screenrecord
+        Capability.PerfTelemetry,
     };
 
     private static readonly IReadOnlySet<Capability> ShizukuBaseSet = new HashSet<Capability>
@@ -30,6 +31,7 @@ public static class CapabilityMatrix
         Capability.SelinuxAvc,
         Capability.MediaProjection,
         Capability.ScreenRecord,
+        Capability.PerfTelemetry,
     };
 
     private static readonly IReadOnlySet<Capability> ShizukuRootExtra = new HashSet<Capability>
@@ -60,6 +62,7 @@ public static class CapabilityMatrix
         Capability.MediaProjection,
         Capability.SurfaceFlingerTiming,
         Capability.TouchOverlay,
+        Capability.PerfTelemetry,
     };
 
     public static CaptureCapabilities Build(CaptureMode mode, DevicePrivilegeFacts facts)

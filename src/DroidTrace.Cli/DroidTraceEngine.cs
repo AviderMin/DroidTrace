@@ -79,6 +79,14 @@ public sealed record CliTcpIpDto(
     string? DeviceIp,
     AdbConnectResult Result);
 
+public sealed record CliPerfDto(
+    int TransportId,
+    string Serial,
+    bool UsingRoot,
+    int SampleCount,
+    PerfStats Stats,
+    IReadOnlyList<PerfSample> Samples);
+
 /// <summary>无 UI 的 DroidTrace 控制引擎，同时驱动 CLI 子命令与 MCP 工具调用。</summary>
 public interface IDroidTraceEngine
 {
@@ -94,6 +102,11 @@ public interface IDroidTraceEngine
         string? outZipPath,
         CancellationToken ct = default);
     Task<CliShellDto> RunShellAsync(string? deviceSelector, string command, CancellationToken ct = default);
+    Task<CliPerfDto> GetPerfSnapshotAsync(
+        string? deviceSelector,
+        int samples = 1,
+        int intervalSeconds = 1,
+        CancellationToken ct = default);
     Task<IReadOnlyList<MdnsService>> DiscoverWirelessAsync(CancellationToken ct = default);
     Task<AdbConnectResult> ConnectWirelessAsync(string host, int port, CancellationToken ct = default);
     Task<AdbConnectResult> DisconnectWirelessAsync(string host, int port, CancellationToken ct = default);
@@ -324,6 +337,7 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
                 : Array.Empty<string>();
 
             var stoppedAt = DateTimeOffset.Now;
+            var perfStats = PerfMetricsCsv.ReadStats(Path.Combine(workDir, "perf", "perf_metrics.csv"));
             var summary = new CaptureSummary
             {
                 Title = "DroidTrace 诊断报告",
@@ -334,6 +348,7 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
                 Files = files,
                 JobResults = runner.Results,
                 Markers = Array.Empty<TimelineMarker>(),
+                PerfStats = perfStats.SampleCount > 0 ? perfStats : null,
             };
 
             var manifestFiles = new List<ManifestFile>();
@@ -391,6 +406,55 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
         var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
         var output = await _adb.ShellAsync(dev.TransportId, command, ct).ConfigureAwait(false);
         return new CliShellDto(dev.TransportId, dev.Serial, command, output);
+    }
+
+    public async Task<CliPerfDto> GetPerfSnapshotAsync(
+        string? deviceSelector,
+        int samples = 1,
+        int intervalSeconds = 1,
+        CancellationToken ct = default)
+    {
+        var count = Math.Clamp(samples, 1, 60);
+        var interval = Math.Clamp(intervalSeconds, 1, 60);
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var facts = await CapabilityProbe.DetectAsync(_adb, dev.TransportId, null, ct).ConfigureAwait(false);
+        var useRoot = facts.HasRoot;
+
+        var cmd = count == 1
+            ? PerfSamplerScript.BuildSingleShotCommand(useRoot)
+            : PerfSamplerScript.BuildStreamCommand(useRoot, interval);
+
+        var collected = new List<PerfSample>(count);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(count * interval + 10));
+        var token = timeoutCts.Token;
+
+        var stream = await _adb.ExecOutAsync(dev.TransportId, cmd, token).ConfigureAwait(false);
+        try
+        {
+            await using (stream.ConfigureAwait(false))
+            await using (token.Register(() => { try { stream.Dispose(); } catch { } }))
+            using (var sr = new StreamReader(stream))
+            {
+                while (collected.Count < count && !token.IsCancellationRequested)
+                {
+                    var line = await sr.ReadLineAsync(token).ConfigureAwait(false);
+                    if (line is null)
+                        break;
+
+                    var sample = PerfMetricsParser.ParseLine(line, collected.Count + 1);
+                    if (sample is not null)
+                        collected.Add(sample);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && collected.Count > 0)
+        {
+            // 已采集到部分样本时容忍超时收尾
+        }
+
+        var stats = PerfMetricsCsv.Summarize(collected);
+        return new CliPerfDto(dev.TransportId, dev.Serial, useRoot, collected.Count, stats, collected);
     }
 
     public async Task<IReadOnlyList<MdnsService>> DiscoverWirelessAsync(CancellationToken ct = default)

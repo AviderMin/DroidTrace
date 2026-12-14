@@ -31,6 +31,20 @@ public sealed class CliAndMcpTests
         public Task<CliShellDto> RunShellAsync(string? deviceSelector, string command, CancellationToken ct = default)
             => Task.FromResult(new CliShellDto(7, "SN123", command, "ok"));
 
+        public Task<CliPerfDto> GetPerfSnapshotAsync(string? deviceSelector, int samples = 1, int intervalSeconds = 1, CancellationToken ct = default)
+            => Task.FromResult(new CliPerfDto(
+                7,
+                "SN123",
+                true,
+                samples,
+                new PerfStats(
+                    samples,
+                    118.4, 118.4, 118.4,
+                    305, 305,
+                    5931, 5931, "MB/s",
+                    [new CpuClusterStats("C0-3", 1075, 1075, 1805)]),
+                [new PerfSample(1, DateTimeOffset.Now, 118.4, "drm_sde", [new CpuClusterFreq("policy0", "0-3", 1075, 1805)], 305, 670, 19, "kgsl", 5931, "MB/s", 10437, "qcom_ddr_bw")]));
+
         public Task<IReadOnlyList<MdnsService>> DiscoverWirelessAsync(CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<MdnsService>>([new MdnsService("adb-pixel", "_adb-tls-connect._tcp", "192.168.1.20", 38123, "raw")]);
 
@@ -68,6 +82,11 @@ public sealed class CliAndMcpTests
         Assert.AreEqual(37123, pair.Port);
         Assert.AreEqual("456789", pair.Code);
 
+        var perf = (CliCommand.Perf)CliParser.Parse(["perf", "-d", "7", "-n", "3", "--json"]);
+        Assert.AreEqual("7", perf.Device);
+        Assert.AreEqual(3, perf.Samples);
+        Assert.IsTrue(perf.Json);
+
         Assert.ThrowsExactly<ArgumentException>(() => CliParser.Parse(["unknowncmd"]));
     }
 
@@ -80,7 +99,8 @@ public sealed class CliAndMcpTests
             """{"jsonrpc":"2.0","id":2,"method":"ping"}""",
             """{"jsonrpc":"2.0","id":3,"method":"tools/list"}""",
             """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_devices","arguments":{}}}""",
-            """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"non_existent","arguments":{}}}""");
+            """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_perf_snapshot","arguments":{"samples":2}}}""",
+            """{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"non_existent","arguments":{}}}""");
 
         using var reader = new StringReader(inputLines);
         using var writer = new StringWriter();
@@ -89,7 +109,7 @@ public sealed class CliAndMcpTests
 
         var lines = writer.ToString()
             .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-        Assert.AreEqual(5, lines.Length);
+        Assert.AreEqual(6, lines.Length);
 
         using var initDoc = JsonDocument.Parse(lines[0]);
         Assert.AreEqual(1, initDoc.RootElement.GetProperty("id").GetInt32());
@@ -100,19 +120,24 @@ public sealed class CliAndMcpTests
 
         using var listDoc = JsonDocument.Parse(lines[2]);
         var tools = listDoc.RootElement.GetProperty("result").GetProperty("tools");
-        Assert.AreEqual(11, tools.GetArrayLength());
+        Assert.AreEqual(12, tools.GetArrayLength());
 
         using var callDoc = JsonDocument.Parse(lines[3]);
         Assert.IsFalse(callDoc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
         var text = callDoc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
         Assert.IsTrue(text.Contains("Pixel 9", StringComparison.Ordinal));
 
-        using var errDoc = JsonDocument.Parse(lines[4]);
+        using var perfDoc = JsonDocument.Parse(lines[4]);
+        Assert.IsFalse(perfDoc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
+        var perfText = perfDoc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
+        Assert.IsTrue(perfText.Contains("118.4", StringComparison.Ordinal));
+
+        using var errDoc = JsonDocument.Parse(lines[5]);
         Assert.AreEqual(-32602, errDoc.RootElement.GetProperty("error").GetProperty("code").GetInt32());
     }
 
     [TestMethod]
-    public async Task CliRunner_ExecutesDevicesJsonCommand()
+    public async Task CliRunner_ExecutesDevicesAndPerfJsonCommands()
     {
         using var input = new StringReader("");
         using var stdout = new StringWriter();
@@ -122,5 +147,12 @@ public sealed class CliAndMcpTests
         Assert.AreEqual(0, code);
         Assert.AreEqual("", stderr.ToString());
         Assert.IsTrue(stdout.ToString().Contains("Pixel 9", StringComparison.Ordinal));
+
+        using var perfOut = new StringWriter();
+        using var perfErr = new StringWriter();
+        var perfCode = await CliRunner.ExecuteAsync(["perf", "-n", "2", "--json"], new FakeEngine(), new StringReader(""), perfOut, perfErr);
+        Assert.AreEqual(0, perfCode);
+        Assert.AreEqual("", perfErr.ToString());
+        Assert.IsTrue(perfOut.ToString().Contains("5931", StringComparison.Ordinal));
     }
 }

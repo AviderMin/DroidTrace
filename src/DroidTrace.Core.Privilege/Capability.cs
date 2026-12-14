@@ -21,4 +21,5 @@ public enum Capability
     MediaProjection,
     SurfaceFlingerTiming,
     TouchOverlay,
+    PerfTelemetry,
 }

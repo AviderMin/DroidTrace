@@ -113,6 +113,15 @@ public sealed class CaptureRunner
                             await PumpAsync(stream, sink, job.Filter, ct).ConfigureAwait(false);
                         break;
                     }
+                    case PerfStreamCommand perf:
+                    {
+                        var cmd = PerfSamplerScript.BuildStreamCommand(perf.UseRoot, perf.IntervalSeconds);
+                        var stream = await _client.ExecOutAsync(_transportId, cmd, ct).ConfigureAwait(false);
+                        await using (stream.ConfigureAwait(false))
+                        await using (ct.Register(() => { try { stream.Dispose(); } catch { } }))
+                            await PumpPerfStreamAsync(stream, sink, ct).ConfigureAwait(false);
+                        break;
+                    }
                     default:
                         throw new NotSupportedException($"未知采集来源: {job.Source.GetType().Name}");
                 }
@@ -235,6 +244,36 @@ public sealed class CaptureRunner
         }
         catch { /* 目录不可读 */ }
         return total;
+    }
+
+    private static async Task PumpPerfStreamAsync(Stream source, StreamSink sink, CancellationToken ct)
+    {
+        using var reader = new StreamReader(source, Encoding.UTF8, false, 8 * 1024, leaveOpen: true);
+        long seq = 0;
+        DateTimeOffset? origin = null;
+        var headerWritten = false;
+
+        while (!ct.IsCancellationRequested)
+        {
+            var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+            if (line is null)
+                break;
+
+            var sample = PerfMetricsParser.ParseLine(line, seq + 1);
+            if (sample is null)
+                continue;
+
+            seq++;
+            origin ??= sample.Timestamp;
+            if (!headerWritten)
+            {
+                await sink.WriteAsync(Encoding.UTF8.GetBytes(PerfMetricsCsv.Header + "\n"), ct).ConfigureAwait(false);
+                headerWritten = true;
+            }
+
+            var row = PerfMetricsCsv.FormatRow(sample, origin.Value) + "\n";
+            await sink.WriteAsync(Encoding.UTF8.GetBytes(row), ct).ConfigureAwait(false);
+        }
     }
 
     private static async Task PumpAsync(Stream source, StreamSink sink, CaptureFilter filter, CancellationToken ct)

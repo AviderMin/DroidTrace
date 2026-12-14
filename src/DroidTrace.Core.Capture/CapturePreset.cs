@@ -26,6 +26,7 @@ public static class CapturePresetFilter
         CaptureKind.Anr,
         CaptureKind.Tombstones,
         CaptureKind.Dropbox,
+        CaptureKind.PerfMetrics,
     ];
 
     private static readonly HashSet<CaptureKind> SystemDiagnosisKinds =
@@ -35,6 +36,7 @@ public static class CapturePresetFilter
         CaptureKind.SelinuxAvc,
         CaptureKind.Props,
         CaptureKind.DumpsysSummary,
+        CaptureKind.PerfMetrics,
     ];
 
     public static CapturePlan Apply(CapturePlan plan, CapturePreset preset)

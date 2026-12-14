@@ -1,4 +1,5 @@
 using DroidTrace.Core.Adb;
+using DroidTrace.Core.Capture;
 using DroidTrace.Core.Privilege;
 
 namespace DroidTrace.App.WinUI.State;
@@ -87,3 +88,16 @@ public sealed record ExportVm(
     int AnomalyCount,
     string SummaryMarkdown,
     IReadOnlyList<JobVm> Jobs);
+
+public sealed record PerfSnapshotVm(
+    PerfSample? Latest,
+    PerfStats Stats,
+    IReadOnlyList<PerfSample> Samples,
+    bool UsingRoot)
+{
+    public static PerfSnapshotVm Empty { get; } = new(
+        null,
+        PerfStats.Empty,
+        Array.Empty<PerfSample>(),
+        false);
+}

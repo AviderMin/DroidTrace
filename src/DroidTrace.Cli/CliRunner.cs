@@ -13,6 +13,7 @@ public abstract record CliCommand
     public sealed record Screenshot(string? Device, string? OutPath, bool Json) : CliCommand;
     public sealed record Capture(string? Device, int DurationSeconds, CapturePreset Preset, bool Redact, string? OutZipPath, bool Json) : CliCommand;
     public sealed record Shell(string? Device, string Command, bool Json) : CliCommand;
+    public sealed record Perf(string? Device, int Samples, bool Json) : CliCommand;
     public sealed record WirelessDiscover(bool Json) : CliCommand;
     public sealed record WirelessConnect(string Host, int Port, bool Json) : CliCommand;
     public sealed record WirelessDisconnect(string Host, int Port, bool Json) : CliCommand;
@@ -47,6 +48,7 @@ public static class CliParser
                 json),
             "capture" => ParseCapture(args, json),
             "shell" => ParseShell(args, json),
+            "perf" => ParsePerf(args, json),
             "wireless" => ParseWireless(args, json),
             _ => throw new ArgumentException($"未知子命令：{args[0]}（运行 --help 查看可用命令）"),
         };
@@ -98,6 +100,16 @@ public static class CliParser
         if (string.IsNullOrWhiteSpace(joined))
             throw new ArgumentException("shell 命令不能为空，例如：droidtrace shell \"getprop ro.build.version.release\"");
         return new CliCommand.Shell(device, joined, json);
+    }
+
+    private static CliCommand.Perf ParsePerf(string[] args, bool json)
+    {
+        var device = GetOpt(args, "--device", "-d");
+        var samplesStr = GetOpt(args, "--samples", "-n") ?? GetOpt(args, "--samples", "-s");
+        var samples = 1;
+        if (samplesStr is not null && (!int.TryParse(samplesStr, out samples) || samples < 1))
+            throw new ArgumentException($"无效的 --samples 次数：{samplesStr}");
+        return new CliCommand.Perf(device, samples, json);
     }
 
     private static CliCommand ParseWireless(string[] args, bool json)
@@ -196,6 +208,7 @@ DroidTrace CLI & MCP Server — Android 系统级抓包与 AI 控制工具
   droidtrace capture [-d <id>] [-t <秒>]           执行诊断抓取并打包 ZIP
                      [-p max|crash|system]         [--no-redact] [-o <zip>] [--json]
   droidtrace shell [-d <id>] <command> [--json]    在设备上执行 ADB shell 命令
+  droidtrace perf [-d <id>] [-n <次数>] [--json]   采样 FPS 帧率与 CPU / GPU / DDR 频率
   droidtrace wireless discover [--json]            局域网 mDNS 发现无线调试设备
   droidtrace wireless connect <ip[:port]>          直连无线 ADB
   droidtrace wireless disconnect <ip[:port]>       断开无线 ADB
@@ -292,6 +305,33 @@ DroidTrace CLI & MCP Server — Android 系统级抓包与 AI 控制工具
                     await stdout.WriteLineAsync(c.Json
                         ? JsonSerializer.Serialize(sh, PrettyJson)
                         : sh.Output).ConfigureAwait(false);
+                    return 0;
+                }
+
+                case CliCommand.Perf c:
+                {
+                    var perf = await engine.GetPerfSnapshotAsync(c.Device, c.Samples, 1, ct).ConfigureAwait(false);
+                    if (c.Json)
+                    {
+                        await stdout.WriteLineAsync(JsonSerializer.Serialize(perf, PrettyJson)).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        var st = perf.Stats;
+                        var mode = perf.UsingRoot ? "ROOT" : "ADB";
+                        await stdout.WriteLineAsync($"设备：{perf.Serial} (tid={perf.TransportId}) · 模式={mode} · 采样={perf.SampleCount}").ConfigureAwait(false);
+                        await stdout.WriteLineAsync(st.AvgFps.HasValue
+                            ? $"FPS：均值 {st.AvgFps:F1} / 最低 {st.MinFps:F1} / 最高 {st.MaxFps:F1}"
+                            : "FPS：—").ConfigureAwait(false);
+                        if (st.CpuClusters.Count > 0)
+                            await stdout.WriteLineAsync($"CPU：{string.Join(" | ", st.CpuClusters.Select(cl => $"{cl.Label} 均值{cl.AvgMhz}/峰值{cl.PeakMhz}/{cl.MaxMhz} MHz"))}").ConfigureAwait(false);
+                        await stdout.WriteLineAsync(st.AvgGpuMhz.HasValue
+                            ? $"GPU：均值 {st.AvgGpuMhz} MHz / 峰值 {st.PeakGpuMhz} MHz"
+                            : "GPU：—").ConfigureAwait(false);
+                        await stdout.WriteLineAsync(st.AvgDdr.HasValue
+                            ? $"DDR：均值 {st.AvgDdr:0.#} {st.DdrUnit ?? string.Empty} / 峰值 {st.PeakDdr:0.#} {st.DdrUnit ?? string.Empty}".TrimEnd()
+                            : "DDR：—").ConfigureAwait(false);
+                    }
                     return 0;
                 }
 

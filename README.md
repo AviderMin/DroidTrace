@@ -107,7 +107,10 @@ dotnet run --project src/DroidTrace.Cli -- capture -t 15 -p max --json
 # 截图并输出路径
 dotnet run --project src/DroidTrace.Cli -- screenshot --json
 
-# 启动 MCP stdio 服务端（供 Claude Desktop / Cursor / Antigravity 等接入）
+# 采样 FPS 与 CPU / GPU / DDR 频率（默认 1 次，可通过 --samples 指定连续次数）
+dotnet run --project src/DroidTrace.Cli -- perf --samples 3 --json
+
+# 启动 MCP stdio 服务端（供 Claude Desktop / Cursor / Antigravity 等接入，含 get_perf_snapshot 工具）
 dotnet run --project src/DroidTrace.Cli -- mcp
 ```
 

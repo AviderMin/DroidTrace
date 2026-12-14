@@ -30,6 +30,7 @@ public sealed record CaptureSummary
     public IReadOnlyList<string> DetectedCrashes { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> Files { get; init; } = Array.Empty<string>();
     public IReadOnlyList<JobResult> JobResults { get; init; } = Array.Empty<JobResult>();
+    public PerfStats? PerfStats { get; init; }
 }
 
 /// <summary>人类可读的 summary.md 生成器。</summary>
@@ -69,6 +70,7 @@ public static class SummaryBuilder
         sb.AppendLine();
 
         AppendJobStatusTable(sb, s.JobResults);
+        AppendPerfStats(sb, s.PerfStats);
 
         sb.AppendLine("## 复现打点 (Timeline Markers)");
         sb.AppendLine();
@@ -122,5 +124,34 @@ public static class SummaryBuilder
             sb.AppendLine($"| {job.JobId} | {job.Status} | {job.BytesWritten} | {job.DurationMs} | {error} |");
         }
         sb.AppendLine();
+    }
+
+    private static void AppendPerfStats(StringBuilder sb, PerfStats? stats)
+    {
+        if (stats is null || stats.SampleCount <= 0)
+            return;
+
+        sb.AppendLine("## 性能采样摘要（FPS / CPU / GPU / DDR）");
+        sb.AppendLine();
+        sb.AppendLine($"- 采样点数：{stats.SampleCount}");
+        sb.AppendLine(stats.AvgFps.HasValue
+            ? $"- 帧率 (FPS)：均值 {stats.AvgFps:F1} · 最低 {stats.MinFps:F1} · 最高 {stats.MaxFps:F1}"
+            : "- 帧率 (FPS)：—（无活跃帧刷新或缺少权限）");
+        sb.AppendLine(stats.AvgGpuMhz.HasValue
+            ? $"- GPU 频率：均值 {stats.AvgGpuMhz} MHz · 峰值 {stats.PeakGpuMhz} MHz"
+            : "- GPU 频率：—");
+        sb.AppendLine(stats.AvgDdr.HasValue
+            ? $"- DDR：均值 {stats.AvgDdr:0.#} {stats.DdrUnit ?? string.Empty} · 峰值 {stats.PeakDdr:0.#} {stats.DdrUnit ?? string.Empty}".TrimEnd()
+            : "- DDR：—");
+        sb.AppendLine();
+
+        if (stats.CpuClusters.Count > 0)
+        {
+            sb.AppendLine("| CPU 集群 | 均值 (MHz) | 峰值 (MHz) | 上限 (MHz) |");
+            sb.AppendLine("| --- | --- | --- | --- |");
+            foreach (var c in stats.CpuClusters)
+                sb.AppendLine($"| {c.Label} | {c.AvgMhz} | {c.PeakMhz} | {c.MaxMhz} |");
+            sb.AppendLine();
+        }
     }
 }

@@ -29,9 +29,15 @@ public sealed class WorkspaceService : IAsyncDisposable
     private readonly HashSet<int> _probedOnlineTids = new();
     private readonly Dictionary<int, Task> _liveLogTasks = new();
     private readonly Dictionary<int, List<LogRow>> _deviceLogs = new();
+    private readonly Dictionary<int, Task> _livePerfTasks = new();
+    private readonly Dictionary<int, CancellationTokenSource> _livePerfCts = new();
+    private readonly Dictionary<int, bool> _livePerfUsingRoot = new();
+    private readonly Dictionary<int, List<PerfSample>> _devicePerf = new();
     private long _seq;
+    private long _perfSeq;
     private long _stateVersion;
     private long _logVersion;
+    private long _perfVersion;
     private int? _selectedTid;
     private string? _lastScreenshot;
     private bool _screenshotLoading;
@@ -47,6 +53,7 @@ public sealed class WorkspaceService : IAsyncDisposable
 
     private const int RingCapacity = 5000;
     private const int SnapshotLogCap = 3000;
+    private const int PerfRingCapacity = 600;
 
     public WorkspaceService()
     {
@@ -79,9 +86,11 @@ public sealed class WorkspaceService : IAsyncDisposable
     public bool RedactEnabled { get; set; }
     public long StateVersion => Volatile.Read(ref _stateVersion);
     public long LogVersion => Volatile.Read(ref _logVersion);
+    public long PerfVersion => Volatile.Read(ref _perfVersion);
 
     private void BumpState() => Interlocked.Increment(ref _stateVersion);
     private void BumpLogs() => Interlocked.Increment(ref _logVersion);
+    private void BumpPerf() => Interlocked.Increment(ref _perfVersion);
 
     public void UpdateSettings(AppSettingsData next)
     {
@@ -143,14 +152,21 @@ public sealed class WorkspaceService : IAsyncDisposable
 
     private void OnDeviceOffline(DeviceSessionContext session)
     {
+        CancellationTokenSource? perfCts = null;
         lock (_gate)
         {
             _probedOnlineTids.Remove(session.TransportId);
             _rootStates.Remove(session.TransportId);
             _deviceExtras.Remove(session.TransportId);
             _captureMode.Remove(session.TransportId);
+            _livePerfUsingRoot.Remove(session.TransportId);
+            if (_livePerfCts.Remove(session.TransportId, out var c))
+                perfCts = c;
         }
+        try { perfCts?.Cancel(); } catch { }
+        try { perfCts?.Dispose(); } catch { }
         BumpState();
+        BumpPerf();
     }
 
     private void StartLiveLogcat(DeviceSessionContext session)
@@ -308,6 +324,15 @@ public sealed class WorkspaceService : IAsyncDisposable
             }
         }
 
+        // 2.5 启动实时 FPS / CPU / GPU / DDR 性能采样流（优先使用已获批的 ROOT 权限）
+        if (!ct.IsCancellationRequested)
+        {
+            bool useRoot;
+            lock (_gate)
+                useRoot = _rootStates.TryGetValue(tid, out var rs) && rs.Status == RootProbeStatus.Granted;
+            StartLivePerfMonitor(session, useRoot);
+        }
+
         // 3. 首次连接自动截取一帧设备画面
         if (Settings.AutoScreenshotOnConnect && !ct.IsCancellationRequested)
         {
@@ -347,8 +372,17 @@ public sealed class WorkspaceService : IAsyncDisposable
 
         if (res.Status == RootProbeStatus.Granted)
         {
+            DeviceSessionContext? upgradeSession = null;
+            lock (_gate)
+            {
+                if (!(_livePerfUsingRoot.TryGetValue(transportId, out var activeRoot) && activeRoot))
+                    upgradeSession = _devices.Sessions.FirstOrDefault(s => s.TransportId == transportId);
+            }
+            if (upgradeSession is not null)
+                StartLivePerfMonitor(upgradeSession, useRoot: true);
+
             if (notifyOnResult)
-                SetNotice("已成功获取 ROOT (uid=0) 权限，抓取时将自动启用内核/Tombstones/ANR 采集。");
+                SetNotice("已成功获取 ROOT (uid=0) 权限，抓取与性能监控已启用内核级能力。");
         }
         else
         {
@@ -442,6 +476,137 @@ public sealed class WorkspaceService : IAsyncDisposable
                 list.Clear();
         }
         BumpLogs();
+    }
+
+    private void StartLivePerfMonitor(DeviceSessionContext session, bool useRoot)
+    {
+        var tid = session.TransportId;
+        CancellationTokenSource? prevCts = null;
+        CancellationTokenSource cts;
+        lock (_gate)
+        {
+            if (_livePerfTasks.TryGetValue(tid, out var existing)
+                && !existing.IsCompleted
+                && _livePerfUsingRoot.TryGetValue(tid, out var prevRoot)
+                && prevRoot == useRoot)
+            {
+                return;
+            }
+
+            if (_livePerfCts.Remove(tid, out var old))
+                prevCts = old;
+
+            cts = CancellationTokenSource.CreateLinkedTokenSource(session.Token, _serviceCts.Token);
+            _livePerfCts[tid] = cts;
+            _livePerfUsingRoot[tid] = useRoot;
+            _livePerfTasks[tid] = Task.Run(() => RunLivePerfAsync(session, useRoot, cts));
+        }
+
+        try { prevCts?.Cancel(); } catch { }
+        try { prevCts?.Dispose(); } catch { }
+        BumpPerf();
+    }
+
+    private async Task RunLivePerfAsync(DeviceSessionContext session, bool useRoot, CancellationTokenSource cts)
+    {
+        var tid = session.TransportId;
+        var ct = cts.Token;
+
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    var cmd = PerfSamplerScript.BuildStreamCommand(useRoot, intervalSeconds: 1);
+                    var stream = await _adb.ExecOutAsync(tid, cmd, ct).ConfigureAwait(false);
+                    await using (stream.ConfigureAwait(false))
+                    await using (ct.Register(() => { try { stream.Dispose(); } catch { } }))
+                    using (var sr = new StreamReader(stream))
+                    {
+                        while (!ct.IsCancellationRequested)
+                        {
+                            var line = await sr.ReadLineAsync(ct).ConfigureAwait(false);
+                            if (line is null)
+                                break;
+
+                            var sample = PerfMetricsParser.ParseLine(line, Interlocked.Increment(ref _perfSeq));
+                            if (sample is null)
+                                continue;
+
+                            lock (_gate)
+                            {
+                                if (!_devicePerf.TryGetValue(tid, out var list))
+                                {
+                                    list = new List<PerfSample>(128);
+                                    _devicePerf[tid] = list;
+                                }
+                                list.Add(sample);
+                                if (list.Count > PerfRingCapacity)
+                                    list.RemoveRange(0, list.Count - PerfRingCapacity);
+                            }
+                            BumpPerf();
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch
+                {
+                    // 忽略瞬时断开，稍后重连
+                }
+
+                if (!ct.IsCancellationRequested)
+                    await Task.Delay(1500, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 设备下线、权限升级切换或服务关闭
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (_livePerfCts.TryGetValue(tid, out var cur) && ReferenceEquals(cur, cts))
+                {
+                    _livePerfCts.Remove(tid);
+                    _livePerfTasks.Remove(tid);
+                }
+            }
+            try { cts.Dispose(); } catch { }
+        }
+    }
+
+    public PerfSnapshotVm GetPerfSnapshot()
+    {
+        lock (_gate)
+        {
+            var tid = _selectedTid;
+            var usingRoot = tid is { } id && _livePerfUsingRoot.TryGetValue(id, out var ur) && ur;
+            if (tid is not { } validTid || !_devicePerf.TryGetValue(validTid, out var list) || list.Count == 0)
+                return PerfSnapshotVm.Empty with { UsingRoot = usingRoot };
+
+            var samples = list.ToArray();
+            var latest = samples[^1];
+            var stats = PerfMetricsCsv.Summarize(samples);
+            return new PerfSnapshotVm(latest, stats, samples, usingRoot);
+        }
+    }
+
+    public void ClearPerfSamples()
+    {
+        var tid = ResolveSelected();
+        if (tid is null)
+            return;
+        lock (_gate)
+        {
+            if (_devicePerf.TryGetValue(tid.Value, out var list))
+                list.Clear();
+        }
+        BumpPerf();
     }
 
     public void PreviewScreenshot(string path)
@@ -887,7 +1052,17 @@ public sealed class WorkspaceService : IAsyncDisposable
         try { _serviceCts.Cancel(); } catch { }
 
         Task[] liveTasks;
-        lock (_gate) liveTasks = _liveLogTasks.Values.ToArray();
+        CancellationTokenSource[] perfCtsList;
+        lock (_gate)
+        {
+            liveTasks = _liveLogTasks.Values.Concat(_livePerfTasks.Values).ToArray();
+            perfCtsList = _livePerfCts.Values.ToArray();
+            _livePerfCts.Clear();
+        }
+        foreach (var c in perfCtsList)
+        {
+            try { c.Cancel(); } catch { }
+        }
         if (liveTasks.Length > 0)
         {
             try { await Task.WhenAny(Task.WhenAll(liveTasks), Task.Delay(2000)).ConfigureAwait(false); }

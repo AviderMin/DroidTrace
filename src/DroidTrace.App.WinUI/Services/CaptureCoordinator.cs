@@ -109,6 +109,7 @@ public sealed class CaptureCoordinator
 
         var stoppedAt = DateTimeOffset.Now;
         var markers = cap.Markers.Snapshot();
+        var perfStats = PerfMetricsCsv.ReadStats(Path.Combine(cap.WorkDir, "perf", "perf_metrics.csv"));
         var summary = new CaptureSummary
         {
             Title = "DroidTrace 诊断报告",
@@ -119,6 +120,7 @@ public sealed class CaptureCoordinator
             Files = files,
             JobResults = cap.Runner.Results,
             Markers = markers,
+            PerfStats = perfStats.SampleCount > 0 ? perfStats : null,
         };
 
         var manifestFiles = new List<ManifestFile>();
