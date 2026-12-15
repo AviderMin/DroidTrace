@@ -3,23 +3,24 @@ using DroidTrace.Core.Capture;
 
 namespace DroidTrace.App.WinUI.Components;
 
-/// <summary>实时帧率 (FPS) 与处理器/显卡/内存 (CPU / GPU / DDR) 频率监控面板（折线图）。</summary>
+/// <summary>实时帧率 (FPS) 与处理器/显卡/内存 (CPU / GPU / DDR) 频率监控面板（四宫格折线图）。</summary>
 public static class PerfMonitorPanel
 {
-    private const double ChartWidth = 560;
-    private const double ChartHeight = 120;
-    private const int MaxPoints = 90; // 200ms 一点，约 18 秒窗口
+    private const double ChartWidth = 430;
+    private const double ChartHeight = 148;
+    private const int MaxPoints = 100; // 200ms 一点，约 20 秒窗口
 
     private static readonly Windows.UI.Color[] ClusterPalette =
     [
         Windows.UI.Color.FromArgb(255, 0x4C, 0x8D, 0xFF),
+        Windows.UI.Color.FromArgb(255, 0xD9, 0x5B, 0xA6),
+        Windows.UI.Color.FromArgb(255, 0x3D, 0xC8, 0xD4),
+        Windows.UI.Color.FromArgb(255, 0x9B, 0x7C, 0xFF),
         Windows.UI.Color.FromArgb(255, 0xE8, 0xA3, 0x3D),
         Windows.UI.Color.FromArgb(255, 0x46, 0xC9, 0x3A),
-        Windows.UI.Color.FromArgb(255, 0xD9, 0x5B, 0xA6),
-        Windows.UI.Color.FromArgb(255, 0x9B, 0x7C, 0xFF),
-        Windows.UI.Color.FromArgb(255, 0x3D, 0xC8, 0xD4),
     ];
 
+    private static readonly Windows.UI.Color FpsColor = Windows.UI.Color.FromArgb(255, 0x9B, 0x7C, 0xFF);
     private static readonly Windows.UI.Color GpuColor = Windows.UI.Color.FromArgb(255, 0xE8, 0xA3, 0x3D);
     private static readonly Windows.UI.Color DdrColor = Windows.UI.Color.FromArgb(255, 0x46, 0xC9, 0x3A);
 
@@ -35,15 +36,6 @@ public static class PerfMonitorPanel
     {
         var latest = perf.Latest;
         var stats = perf.Stats;
-
-        var kpiCards = Grid(
-            columns: [GridSize.Star(), GridSize.Star(), GridSize.Star(), GridSize.Star()],
-            rows: [GridSize.Auto],
-            BuildFpsCard(perf.UsingRoot, latest, stats).Grid(column: 0),
-            BuildCpuCard(latest).Grid(column: 1),
-            BuildGpuCard(perf.UsingRoot, latest, stats).Grid(column: 2),
-            BuildDdrCard(perf.UsingRoot, latest, stats).Grid(column: 3))
-            .Set(g => g.ColumnSpacing = 8);
 
         var modeBadge = perf.UsingRoot
             ? UiKit.StatusPill("\uE72E", "ROOT 完整采样 · 5 Hz (200ms)", Theme.SystemSuccessBackground, Theme.SystemSuccess)
@@ -73,7 +65,7 @@ public static class PerfMonitorPanel
                 .Grid(column: 3))
             .Set(g => g.ColumnSpacing = 8);
 
-        Element chartsArea;
+        Element body;
         if (perf.Samples.Count > 0)
         {
             var all = perf.Samples;
@@ -82,27 +74,48 @@ public static class PerfMonitorPanel
                 : all;
 
             var ddrUnit = latest?.DdrUnit ?? stats.DdrUnit ?? "MHz";
-            var gpuSeries = new List<LineSeries>
-            {
-                new("GPU", s => s.GpuMhz is { } v ? v : null, GpuColor),
-            };
-            var ddrSeries = new List<LineSeries>
-            {
-                new("DDR", s => s.DdrValue, DdrColor),
-            };
+            var cpuAvg = latest is { CpuClusters.Count: > 0 }
+                ? (int)Math.Round(latest.CpuClusters.Average(c => c.CurrentMhz))
+                : (int?)null;
 
-            chartsArea = ScrollView(
-                VStack(10,
-                    BuildChartCard("CPU 频率", "MHz", window, BuildCpuSeries(window), "CPU 集群频率走势"),
-                    BuildChartCard("GPU 频率", "MHz", window, gpuSeries, "GPU 频率走势"),
-                    BuildChartCard("DDR 频率 / 带宽", ddrUnit, window, ddrSeries, "DDR 走势"))
-                .HAlign(HorizontalAlignment.Stretch))
+            var fpsCard = BuildChartCard(
+                "帧率 (FPS)", latest?.Fps is { } f ? $"{f:F1} fps" : "—", "fps", window,
+                new List<LineSeries> { new("FPS", s => s.Fps, FpsColor) }, "帧率折线图");
+
+            var cpuCard = BuildChartCard(
+                "CPU 频率", cpuAvg is { } ca ? $"均 {ca} MHz" : "—", "MHz", window,
+                BuildCpuSeries(window), "CPU 频率折线图");
+
+            var gpuCard = BuildChartCard(
+                "GPU 频率", latest?.GpuMhz is { } gm ? $"{gm} MHz" : "—", "MHz", window,
+                new List<LineSeries> { new("GPU", s => s.GpuMhz is { } v ? v : null, GpuColor) }, "GPU 频率折线图");
+
+            var ddrCard = BuildChartCard(
+                "DDR 频率 / 带宽", latest?.DdrValue is { } dv ? $"{dv:0.#} {ddrUnit}" : "—", ddrUnit, window,
+                new List<LineSeries> { new("DDR", s => s.DdrValue, DdrColor) }, "DDR 折线图");
+
+            var row1 = Grid(
+                columns: [GridSize.Star(), GridSize.Star()],
+                rows: [GridSize.Auto],
+                fpsCard.Grid(column: 0),
+                cpuCard.Grid(column: 1))
+                .Set(g => g.ColumnSpacing = 8);
+
+            var row2 = Grid(
+                columns: [GridSize.Star(), GridSize.Star()],
+                rows: [GridSize.Auto],
+                gpuCard.Grid(column: 0),
+                ddrCard.Grid(column: 1))
+                .Set(g => g.ColumnSpacing = 8);
+
+            body = ScrollView(
+                VStack(8, row1, row2).HAlign(HorizontalAlignment.Stretch))
                 .HAlign(HorizontalAlignment.Stretch)
                 .VAlign(VerticalAlignment.Stretch);
         }
         else
         {
-            chartsArea = Border(
+            body = Border(
                 VStack(12,
                     UiKit.Glyph("\uE9D9", 28).Foreground(Theme.SecondaryText).HAlign(HorizontalAlignment.Center),
                     BodyStrong(hasDevice ? "正在采样 FPS 与芯片频率…" : "等待连接 Android 设备")
@@ -123,10 +136,9 @@ public static class PerfMonitorPanel
 
         return Grid(
             columns: [GridSize.Star()],
-            rows: [GridSize.Auto, GridSize.Auto, GridSize.Star()],
-            kpiCards.Grid(row: 0),
-            toolbar.Grid(row: 1),
-            chartsArea.Grid(row: 2))
+            rows: [GridSize.Auto, GridSize.Star()],
+            toolbar.Grid(row: 0),
+            body.Grid(row: 1))
             .Set(g => g.RowSpacing = 8);
     }
 
@@ -154,15 +166,16 @@ public static class PerfMonitorPanel
         return series;
     }
 
-    /// <summary>用 Canvas + Line 自绘折线图（含网格线与图例）。</summary>
+    /// <summary>用 Canvas + Line 自绘折线图卡片（网格线 + 图例 + 最新值）。</summary>
     private static Element BuildChartCard(
         string title,
+        string latestText,
         string unit,
         IReadOnlyList<PerfSample> window,
         IReadOnlyList<LineSeries> series,
         string automationName)
     {
-        const double padL = 46, padR = 12, padT = 10, padB = 14;
+        const double padL = 42, padR = 10, padT = 8, padB = 12;
         var plotW = ChartWidth - padL - padR;
         var plotH = ChartHeight - padT - padB;
 
@@ -233,15 +246,19 @@ public static class PerfMonitorPanel
         var header = Grid(
             columns: [GridSize.Star(), GridSize.Auto],
             rows: [GridSize.Auto],
-            HStack(8, legendItems.ToArray<Element?>()).Grid(column: 0),
+            HStack(6,
+                Caption(title).SemiBold().Foreground(Theme.PrimaryText),
+                UiKit.TabularText(Caption(latestText).Foreground(Theme.AccentText).FontFamily(UiKit.MonoFont)))
+                .VAlign(VerticalAlignment.Center)
+                .Grid(column: 0),
             UiKit.TabularText(Caption(unit).Foreground(Theme.SecondaryText).FontFamily(UiKit.MonoFont))
                 .Grid(column: 1))
             .Set(g => g.ColumnSpacing = 8);
 
         return Border(
-            VStack(6,
-                Caption(title).SemiBold().Foreground(Theme.PrimaryText),
+            VStack(4,
                 header,
+                HStack(8, legendItems.ToArray<Element?>()),
                 Canvas(children.ToArray())
                     .Width(ChartWidth)
                     .Height(ChartHeight)
@@ -249,7 +266,8 @@ public static class PerfMonitorPanel
             .Background(Theme.LayerFill)
             .WithBorder(Theme.SurfaceStroke, 1)
             .CornerRadius(8)
-            .Padding(12, 8, 12, 8);
+            .Padding(10, 8, 10, 8)
+            .AutomationName(automationName);
     }
 
     private static double NiceMax(double raw)
@@ -261,150 +279,4 @@ public static class PerfMonitorPanel
         var nice = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
         return nice * mag;
     }
-
-    private static Element BuildFpsCard(bool usingRoot, PerfSample? latest, PerfStats stats)
-    {
-        var main = latest?.Fps is { } fps ? $"{fps:F1} fps" : "—";
-        var detail = stats.AvgFps.HasValue
-            ? $"均值 {stats.AvgFps:F1} · 最低 {stats.MinFps:F1}"
-            : usingRoot ? "息屏或无活跃帧刷新" : "需 ROOT 读取硬件帧率";
-        var badge = latest?.FpsSource ?? (usingRoot ? "drm_fps" : "需 ROOT");
-
-        return BuildKpiCard(
-            "帧率 (FPS)",
-            "\uE7F4",
-            main,
-            detail,
-            badge,
-            latest?.Fps.HasValue == true ? Theme.SystemSuccess : Theme.SecondaryText);
-    }
-
-    private static Element BuildCpuCard(PerfSample? latest)
-    {
-        Element body;
-        if (latest is null || latest.CpuClusters.Count == 0)
-        {
-            body = VStack(4,
-                Subtitle("—").Foreground(Theme.SecondaryText),
-                Caption("等待 CPU 节点采样…").Foreground(Theme.TertiaryText));
-        }
-        else
-        {
-            var rows = latest.CpuClusters.Select(c =>
-            {
-                var pct = c.MaxMhz > 0 ? Math.Clamp(c.CurrentMhz * 100.0 / c.MaxMhz, 0, 100) : 0;
-                return VStack(2,
-                    Grid(
-                        columns: [GridSize.Auto, GridSize.Star()],
-                        rows: [GridSize.Auto],
-                        Caption(c.Label)
-                            .SemiBold()
-                            .FontFamily(UiKit.MonoFont)
-                            .Foreground(Theme.PrimaryText)
-                            .Grid(column: 0),
-                        UiKit.TabularText(
-                            Caption($"{c.CurrentMhz}/{c.MaxMhz} MHz")
-                                .FontFamily(UiKit.MonoFont)
-                                .Foreground(Theme.SecondaryText))
-                            .HAlign(HorizontalAlignment.Right)
-                            .Grid(column: 1))
-                        .Set(g => g.ColumnSpacing = 6),
-                    Progress(pct)
-                        .HAlign(HorizontalAlignment.Stretch)
-                        .MinHeight(4)
-                        .Height(4));
-            }).ToArray<Element?>();
-
-            body = VStack(4, rows);
-        }
-
-        return Border(
-            VStack(6,
-                HStack(6,
-                    UiKit.Glyph("\uE950", 12).Foreground(Theme.AccentText).VAlign(VerticalAlignment.Center),
-                    Caption("CPU 频率").SemiBold().Foreground(Theme.SecondaryText).VAlign(VerticalAlignment.Center)),
-                body))
-            .Background(Theme.LayerFill)
-            .WithBorder(Theme.SurfaceStroke, 1)
-            .CornerRadius(8)
-            .Padding(12, 10, 12, 10);
-    }
-
-    private static Element BuildGpuCard(bool usingRoot, PerfSample? latest, PerfStats stats)
-    {
-        var main = latest?.GpuMhz is { } mhz ? $"{mhz} MHz" : "—";
-        string detail;
-        if (latest?.GpuMhz is not null)
-        {
-            var busyPart = latest.GpuBusyPercent is { } b ? $"负载 {b}%" : null;
-            var maxPart = latest.GpuMaxMhz is { } mx ? $"上限 {mx} MHz" : null;
-            var avgPart = stats.PeakGpuMhz is { } pk ? $"峰值 {pk} MHz" : null;
-            detail = string.Join(" · ", new[] { busyPart, maxPart ?? avgPart }.Where(s => s is not null));
-            if (string.IsNullOrEmpty(detail))
-                detail = "正在采样";
-        }
-        else
-        {
-            detail = usingRoot ? "未检测到 GPU 频率节点" : "需 ROOT 读取 kgsl / devfreq";
-        }
-
-        return BuildKpiCard(
-            "GPU 频率",
-            "\uE7FC",
-            main,
-            detail,
-            latest?.GpuSource ?? (usingRoot ? "gpu" : "需 ROOT"),
-            latest?.GpuMhz.HasValue == true ? Theme.PrimaryText : Theme.SecondaryText);
-    }
-
-    private static Element BuildDdrCard(bool usingRoot, PerfSample? latest, PerfStats stats)
-    {
-        var unit = latest?.DdrUnit ?? stats.DdrUnit ?? "MHz";
-        var main = latest?.DdrValue is { } ddr ? $"{ddr:0.#} {unit}" : "—";
-        var detail = stats.AvgDdr.HasValue
-            ? $"均值 {stats.AvgDdr:0.#} · 峰值 {stats.PeakDdr:0.#} {unit}"
-            : usingRoot ? "未检测到 DDR 节点" : "需 ROOT 读取 DDR 节点";
-
-        return BuildKpiCard(
-            "DDR 频率 / 带宽",
-            "\uE964",
-            main,
-            detail,
-            latest?.DdrSource ?? (usingRoot ? "ddr" : "需 ROOT"),
-            latest?.DdrValue.HasValue == true ? Theme.PrimaryText : Theme.SecondaryText);
-    }
-
-    private static Element BuildKpiCard(
-        string title,
-        string glyph,
-        string mainValue,
-        string detail,
-        string sourceTag,
-        ThemeRef valueColor) =>
-        Border(
-            VStack(6,
-                Grid(
-                    columns: [GridSize.Auto, GridSize.Star(), GridSize.Auto],
-                    rows: [GridSize.Auto],
-                    UiKit.Glyph(glyph, 12).Foreground(Theme.AccentText).VAlign(VerticalAlignment.Center).Grid(column: 0),
-                    Caption(title).SemiBold().Foreground(Theme.SecondaryText).VAlign(VerticalAlignment.Center).Grid(column: 1),
-                    Border(Caption(sourceTag).Foreground(Theme.SecondaryText).FontFamily(UiKit.MonoFont))
-                        .Background(Theme.SystemNeutralBackground)
-                        .CornerRadius(4)
-                        .Padding(6, 1, 6, 1)
-                        .Grid(column: 2))
-                    .Set(g => g.ColumnSpacing = 6),
-                UiKit.TabularText(
-                    Subtitle(mainValue)
-                        .Foreground(valueColor)
-                        .FontFamily(UiKit.MonoFont)
-                        .TextTrimming(TextTrimming.CharacterEllipsis)),
-                UiKit.TabularText(
-                    Caption(detail)
-                        .Foreground(Theme.SecondaryText)
-                        .TextTrimming(TextTrimming.CharacterEllipsis))))
-            .Background(Theme.LayerFill)
-            .WithBorder(Theme.SurfaceStroke, 1)
-            .CornerRadius(8)
-            .Padding(12, 10, 12, 10);
 }

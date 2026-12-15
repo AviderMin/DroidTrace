@@ -311,7 +311,9 @@ public sealed class CaptureRunner
         using var reader = new StreamReader(source, Encoding.UTF8, false, 8 * 1024, leaveOpen: true);
         long seq = 0;
         DateTimeOffset? origin = null;
-        var headerWritten = false;
+
+        // 先写 CSV 表头：即便本次采集没有任何样本，也留下合法 CSV（而非空文件/占位文本）。
+        await sink.WriteAsync(Encoding.UTF8.GetBytes(PerfMetricsCsv.Header + "\n"), ct).ConfigureAwait(false);
 
         while (!ct.IsCancellationRequested)
         {
@@ -325,12 +327,6 @@ public sealed class CaptureRunner
 
             seq++;
             origin ??= sample.Timestamp;
-            if (!headerWritten)
-            {
-                await sink.WriteAsync(Encoding.UTF8.GetBytes(PerfMetricsCsv.Header + "\n"), ct).ConfigureAwait(false);
-                headerWritten = true;
-            }
-
             var row = PerfMetricsCsv.FormatRow(sample, origin.Value) + "\n";
             await sink.WriteAsync(Encoding.UTF8.GetBytes(row), ct).ConfigureAwait(false);
         }

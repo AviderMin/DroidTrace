@@ -894,7 +894,12 @@ public sealed class WorkspaceService : IAsyncDisposable
 
         try
         {
-            var export = await _coordinator.StopAsync(cap, RedactEnabled, exportDir, ct).ConfigureAwait(false);
+            IReadOnlyList<PerfSample> livePerf;
+            lock (_gate)
+                livePerf = _devicePerf.TryGetValue(cap.TransportId, out var perfList)
+                    ? perfList.ToArray()
+                    : Array.Empty<PerfSample>();
+            var export = await _coordinator.StopAsync(cap, RedactEnabled, exportDir, livePerf, ct).ConfigureAwait(false);
             // 打包成功后再移除采集条目；失败则保留以便重试
             lock (_gate)
             {

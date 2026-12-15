@@ -81,11 +81,18 @@ public sealed class CaptureCoordinator
         };
     }
 
-    public async Task<ExportVm> StopAsync(ActiveCapture cap, bool redact, string? exportDir = null, CancellationToken ct = default)
+    public async Task<ExportVm> StopAsync(
+        ActiveCapture cap,
+        bool redact,
+        string? exportDir = null,
+        IReadOnlyList<PerfSample>? livePerf = null,
+        CancellationToken ct = default)
     {
         try { cap.Cts.Cancel(); } catch { }
         try { await cap.RunTask.ConfigureAwait(false); } catch (OperationCanceledException) { } catch { }
         try { cap.Cts.Dispose(); } catch { }
+
+        await EnsureExportArtifactsAsync(cap, livePerf, ct).ConfigureAwait(false);
 
         var props = ReadProps(Path.Combine(cap.WorkDir, "dumps", "props.txt"));
         string G(string k, string fallback = "—") => props.TryGetValue(k, out var v) && !string.IsNullOrWhiteSpace(v) ? v : fallback;
@@ -169,6 +176,44 @@ public sealed class CaptureCoordinator
             cap.AnomalyCount,
             summaryForVm,
             jobs);
+    }
+
+    /// <summary>
+    /// 确保导出包内含「完整设备 prop」与「性能记录 CSV」：
+    /// 重新抓取一份完整 getprop 写入 dumps/props.txt；若有实时监控缓冲则写入 perf/perf_metrics.csv。
+    /// 二者都在打包前落盘，因此会进入 ZIP 与 manifest。
+    /// </summary>
+    private async Task EnsureExportArtifactsAsync(ActiveCapture cap, IReadOnlyList<PerfSample>? livePerf, CancellationToken ct)
+    {
+        // 完整设备属性（覆盖/补齐）
+        try
+        {
+            var propsText = await _adb.ShellAsync(cap.TransportId, "getprop", ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(propsText))
+            {
+                var dir = Path.Combine(cap.WorkDir, "dumps");
+                Directory.CreateDirectory(dir);
+                await File.WriteAllTextAsync(Path.Combine(dir, "props.txt"), propsText, ct).ConfigureAwait(false);
+            }
+        }
+        catch { /* 设备可能已离线，保留采集阶段已写入的 props */ }
+
+        // 性能记录 CSV（优先使用实时监控缓冲，200ms 采样）
+        if (livePerf is { Count: > 0 })
+        {
+            try
+            {
+                var dir = Path.Combine(cap.WorkDir, "perf");
+                Directory.CreateDirectory(dir);
+                var origin = livePerf[0].Timestamp;
+                var sb = new System.Text.StringBuilder();
+                sb.AppendLine(PerfMetricsCsv.Header);
+                foreach (var s in livePerf)
+                    sb.AppendLine(PerfMetricsCsv.FormatRow(s, origin));
+                await File.WriteAllTextAsync(Path.Combine(dir, "perf_metrics.csv"), sb.ToString(), ct).ConfigureAwait(false);
+            }
+            catch { /* 保留采集阶段已写入的 CSV */ }
+        }
     }
 
     private static Dictionary<string, string> ReadProps(string path)
