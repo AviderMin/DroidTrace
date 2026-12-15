@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace DroidTrace.Core.Scrcpy;
 
 /// <summary>投屏/录屏参数，默认 1080p 平衡画质与包体体积。</summary>
@@ -27,10 +29,16 @@ public static class ScrcpyArgs
     public const string RemoteServerPath = "/data/local/tmp/scrcpy-server";
     public const string ServerMainClass = "com.genymobile.scrcpy.Server";
 
+    /// <summary>VideoCodec 会拼入设备端命令，仅允许安全字符，防止命令注入。</summary>
+    private const string VideoCodecPattern = "^[A-Za-z0-9._-]+$";
+
     /// <summary>构造 scrcpy 5.x 服务器参数（key=value 形式）。</summary>
     public static IReadOnlyList<string> BuildServerArgs(ScrcpyOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (!Regex.IsMatch(options.VideoCodec ?? string.Empty, VideoCodecPattern))
+            throw new ArgumentException(
+                $"非法的 VideoCodec：'{options.VideoCodec}'，仅允许字母、数字、'.'、'_'、'-'。", nameof(options));
         return new[]
         {
             "log_level=info",

@@ -261,17 +261,28 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
         var target = string.IsNullOrWhiteSpace(outPath)
             ? Path.Combine(DefaultExportDirectory, $"shot_{DateTime.Now:yyyyMMdd_HHmmss_fff}.png")
             : Path.GetFullPath(outPath);
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        var dir = Path.GetDirectoryName(target);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
 
-        var stream = await _adb.ExecOutAsync(dev.TransportId, "screencap -p", ct).ConfigureAwait(false);
-        await using (stream.ConfigureAwait(false))
-        await using (var fs = File.Create(target))
-            await stream.CopyToAsync(fs, ct).ConfigureAwait(false);
-
-        if (!IsValidPng(target))
+        // 先写临时文件，校验通过后再原子替换，避免校验失败时误删用户已有文件。
+        var temp = target + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
         {
-            try { File.Delete(target); } catch { }
-            throw new InvalidOperationException("设备未返回有效的 PNG 截图（可能处于锁屏或受 FLAG_SECURE 保护页面）。");
+            var stream = await _adb.ExecOutAsync(dev.TransportId, "screencap -p", ct).ConfigureAwait(false);
+            await using (stream.ConfigureAwait(false))
+            await using (var fs = File.Create(temp))
+                await stream.CopyToAsync(fs, ct).ConfigureAwait(false);
+
+            if (!IsValidPng(temp))
+                throw new InvalidOperationException("设备未返回有效的 PNG 截图（可能处于锁屏或受 FLAG_SECURE 保护页面）。");
+
+            File.Move(temp, target, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { /* 清理尽力而为 */ }
+            throw;
         }
 
         return new CliScreenshotDto(dev.TransportId, dev.Serial, target, new FileInfo(target).Length);
@@ -319,6 +330,11 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
             var props = ReadProps(Path.Combine(workDir, "dumps", "props.txt"));
             string G(string k, string fallback = "—") => props.TryGetValue(k, out var v) && !string.IsNullOrWhiteSpace(v) ? v : fallback;
             var serialNo = G("ro.serialno", dev.Serial);
+            var redactLiterals = new[] { serialNo, dev.Serial }
+                .Where(x => !string.IsNullOrWhiteSpace(x) && x.Length >= 4)
+                .Distinct()
+                .ToArray();
+            var options = redact ? new RedactionOptions(Literals: redactLiterals) : RedactionOptions.None;
 
             var device = new DeviceSummary(
                 G("ro.product.model", dev.Model ?? "—"),
@@ -356,7 +372,7 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
             {
                 var full = Path.Combine(workDir, f);
                 if (File.Exists(full))
-                    manifestFiles.Add(await ManifestBuilder.DescribeFileAsync(f, full, ct).ConfigureAwait(false));
+                    manifestFiles.Add(await ManifestBuilder.DescribeFileAsync(f, full, options, ct).ConfigureAwait(false));
             }
             var manifest = ManifestBuilder.Build(device, caps.Mode, startedAt, stoppedAt,
                 caps.Enabled, manifestFiles, runner.Results);
@@ -367,7 +383,6 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
                 : Path.GetFullPath(outZipPath);
             Directory.CreateDirectory(Path.GetDirectoryName(targetZip)!);
 
-            var options = redact ? new RedactionOptions(Literals: new[] { serialNo }) : RedactionOptions.None;
             var zipPath = await new ZipPackager(options).PackageAsync(workDir, targetZip, new Dictionary<string, string>
             {
                 ["summary.md"] = summaryMd,
@@ -379,9 +394,12 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
                 .Select(r => new CliCaptureJobDto(r.JobId, r.Status.ToString(), r.BytesWritten, r.DurationMs, r.ErrorMessage))
                 .ToArray();
 
+            var summaryForDto = Redactor.Redact(summaryMd, options);
+            var serialForDto = Redactor.Redact(dev.Serial, options);
+
             return new CliCaptureDto(
                 dev.TransportId,
-                dev.Serial,
+                serialForDto,
                 device.Model,
                 caps.Mode.ToString(),
                 preset.ToString(),
@@ -389,7 +407,7 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
                 seconds,
                 zipPath,
                 File.Exists(zipPath) ? new FileInfo(zipPath).Length : 0,
-                summaryMd,
+                summaryForDto,
                 jobs);
         }
         finally

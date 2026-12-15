@@ -161,46 +161,67 @@ public sealed class McpServer
         using (doc)
         {
             var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-                return SerializeError(null, -32600, "Invalid Request: expected JSON object.");
-
-            JsonElement? idElem = root.TryGetProperty("id", out var idProp) && idProp.ValueKind != JsonValueKind.Undefined
-                ? idProp.Clone()
-                : null;
-
-            if (!root.TryGetProperty("method", out var methodProp) || methodProp.ValueKind != JsonValueKind.String)
-                return idElem is null ? null : SerializeError(idElem, -32600, "Invalid Request: missing method.");
-
-            var method = methodProp.GetString()!;
-            var hasParams = root.TryGetProperty("params", out var @params);
-
-            // 通知类消息（无 id 或 id 为 null 且方法为 notifications/*）不回包
-            if (idElem is null || (idElem.Value.ValueKind == JsonValueKind.Null && method.StartsWith("notifications/", StringComparison.Ordinal)))
-                return null;
-
-            try
+            // JSON-RPC 批量请求：数组逐元素处理，聚合所有非空响应。
+            if (root.ValueKind == JsonValueKind.Array)
             {
-                return method switch
+                var responses = new List<string>();
+                foreach (var item in root.EnumerateArray())
                 {
-                    "initialize" => SerializeResult(idElem, new
-                    {
-                        protocolVersion = ProtocolVersion,
-                        capabilities = new { tools = new { listChanged = false } },
-                        serverInfo = new { name = "droidtrace", version = "1.0.0" },
-                        instructions = "DroidTrace MCP 服务器：可列出 Android 设备、自动探测 ROOT(su)、截屏、执行 shell 与采集完整诊断 ZIP。",
-                    }),
-                    "ping" => SerializeResult(idElem, new { }),
-                    "resources/list" => SerializeResult(idElem, new { resources = Array.Empty<object>() }),
-                    "prompts/list" => SerializeResult(idElem, new { prompts = Array.Empty<object>() }),
-                    "tools/list" => SerializeResult(idElem, new { tools = ToolDefinitions }),
-                    "tools/call" => await HandleToolCallAsync(idElem, hasParams ? @params : default, ct).ConfigureAwait(false),
-                    _ => SerializeError(idElem, -32601, $"Method not found: {method}"),
-                };
+                    var r = await ProcessElementAsync(item, ct).ConfigureAwait(false);
+                    if (r is not null)
+                        responses.Add(r);
+                }
+                return responses.Count == 0 ? null : "[" + string.Join(",", responses) + "]";
             }
-            catch (Exception ex)
+
+            if (root.ValueKind != JsonValueKind.Object)
+                return SerializeError(null, -32600, "Invalid Request: expected JSON object or array.");
+
+            return await ProcessElementAsync(root, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<string?> ProcessElementAsync(JsonElement root, CancellationToken ct)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+            return SerializeError(null, -32600, "Invalid Request: expected JSON object.");
+
+        JsonElement? idElem = root.TryGetProperty("id", out var idProp) && idProp.ValueKind != JsonValueKind.Undefined
+            ? idProp.Clone()
+            : null;
+
+        if (!root.TryGetProperty("method", out var methodProp) || methodProp.ValueKind != JsonValueKind.String)
+            return SerializeError(idElem, -32600, "Invalid Request: missing method.");
+
+        var method = methodProp.GetString()!;
+        var hasParams = root.TryGetProperty("params", out var @params);
+
+        // 通知类消息（无 id 或 id 为 null 且方法为 notifications/*）不回包
+        if (idElem is null || (idElem.Value.ValueKind == JsonValueKind.Null && method.StartsWith("notifications/", StringComparison.Ordinal)))
+            return null;
+
+        try
+        {
+            return method switch
             {
-                return SerializeError(idElem, -32603, ex.Message);
-            }
+                "initialize" => SerializeResult(idElem, new
+                {
+                    protocolVersion = ProtocolVersion,
+                    capabilities = new { tools = new { listChanged = false } },
+                    serverInfo = new { name = "droidtrace", version = "1.0.0" },
+                    instructions = "DroidTrace MCP 服务器：可列出 Android 设备、自动探测 ROOT(su)、截屏、执行 shell 与采集完整诊断 ZIP。",
+                }),
+                "ping" => SerializeResult(idElem, new { }),
+                "resources/list" => SerializeResult(idElem, new { resources = Array.Empty<object>() }),
+                "prompts/list" => SerializeResult(idElem, new { prompts = Array.Empty<object>() }),
+                "tools/list" => SerializeResult(idElem, new { tools = ToolDefinitions }),
+                "tools/call" => await HandleToolCallAsync(idElem, hasParams ? @params : default, ct).ConfigureAwait(false),
+                _ => SerializeError(idElem, -32601, $"Method not found: {method}"),
+            };
+        }
+        catch (Exception ex)
+        {
+            return SerializeError(idElem, -32603, ex.Message);
         }
     }
 

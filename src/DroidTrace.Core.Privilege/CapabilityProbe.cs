@@ -120,8 +120,9 @@ public static class CapabilityProbe
 
         var shizukuAvailable = bridge is not null && await SafeConnectAsync(bridge, ct).ConfigureAwait(false);
 
-        // 若已 root，Shizuku 也可视作 root 权限运行
-        return new DevicePrivilegeFacts(hasRoot, shizukuAvailable, shizukuAvailable && hasRoot);
+        // Shizuku 是否以 root 身份运行应由实际启动身份决定（调用方传入），
+        // 不能仅凭设备有 root 就推断；当前所有调用点 bridge=null，安全地置 false。
+        return new DevicePrivilegeFacts(hasRoot, shizukuAvailable, false);
     }
 
     private static async Task<bool> SafeConnectAsync(IShizukuBridge bridge, CancellationToken ct)

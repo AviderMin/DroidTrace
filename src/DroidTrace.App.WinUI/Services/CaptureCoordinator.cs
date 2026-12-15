@@ -123,18 +123,26 @@ public sealed class CaptureCoordinator
             PerfStats = perfStats.SampleCount > 0 ? perfStats : null,
         };
 
+        // 提前构建脱敏选项，供 manifest 哈希与摘要/打包复用，保证内容一致
+        var options = redact
+            ? new RedactionOptions(Literals: new[] { serialNo, cap.Session.Serial }
+                .Where(x => !string.IsNullOrWhiteSpace(x) && x.Length >= 4)
+                .Distinct()
+                .ToArray())
+            : RedactionOptions.None;
+
         var manifestFiles = new List<ManifestFile>();
         foreach (var f in files)
         {
             var full = Path.Combine(cap.WorkDir, f);
             if (File.Exists(full))
-                manifestFiles.Add(await ManifestBuilder.DescribeFileAsync(f, full, ct).ConfigureAwait(false));
+                manifestFiles.Add(await ManifestBuilder.DescribeFileAsync(f, full, options, ct).ConfigureAwait(false));
         }
         var manifest = ManifestBuilder.Build(device, cap.Caps.Mode, cap.StartedAt, stoppedAt,
             cap.Caps.Enabled, manifestFiles, cap.Runner.Results);
 
         var summaryMd = SummaryBuilder.Build(summary);
-        var options = redact ? new RedactionOptions(Literals: new[] { serialNo }) : RedactionOptions.None;
+        var summaryForVm = Redactor.Redact(summaryMd, options);
         var outDir = string.IsNullOrWhiteSpace(exportDir) ? Path.GetTempPath() : exportDir;
         Directory.CreateDirectory(outDir);
         var zipPath = Path.Combine(outDir, $"DroidTrace_{DateTime.Now:yyyyMMdd_HHmmss}.zip");
@@ -159,7 +167,7 @@ public sealed class CaptureCoordinator
             elapsedSec,
             markers.Count,
             cap.AnomalyCount,
-            summaryMd,
+            summaryForVm,
             jobs);
     }
 

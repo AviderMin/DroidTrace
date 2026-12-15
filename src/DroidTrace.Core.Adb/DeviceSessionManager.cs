@@ -28,7 +28,11 @@ public sealed class DeviceSessionContext : IAsyncDisposable
     public DeviceInfo Info { get; }
     public string WorkDir { get; }
     public DateTimeOffset CreatedAt { get; } = DateTimeOffset.Now;
-    public bool IsActive { get; private set; } = true;
+    private bool _isActive = true;
+    public bool IsActive
+    {
+        get { lock (_gate) return _isActive; }
+    }
     public CancellationToken Token => _cts.Token;
 
     /// <summary>注册清理钩子（停止采集、清理远端残留等），取消/销毁时逆序执行。</summary>
@@ -39,9 +43,14 @@ public sealed class DeviceSessionContext : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (!IsActive)
-            return;
-        IsActive = false;
+        lock (_gate)
+        {
+            if (!_isActive)
+                return;
+            _isActive = false;
+        }
+
+        // 仅取消、不 Dispose CTS：Dispose 后再读取 Token 会抛 ObjectDisposedException，交由 GC 回收。
         try { _cts.Cancel(); } catch { /* ignore */ }
 
         Func<CancellationToken, Task>[] hooks;
@@ -55,7 +64,6 @@ public sealed class DeviceSessionContext : IAsyncDisposable
             try { await hooks[i](CancellationToken.None).ConfigureAwait(false); }
             catch { /* 清理尽力而为 */ }
         }
-        _cts.Dispose();
     }
 }
 
@@ -101,9 +109,15 @@ public sealed class DeviceSessionManager : IAsyncDisposable
         {
             try
             {
-                var serialno = (await client.ShellAsync(device.TransportId, "getprop ro.serialno", ct).ConfigureAwait(false)).Trim();
-                var model = (await client.ShellAsync(device.TransportId, "getprop ro.product.model", ct).ConfigureAwait(false)).Trim();
-                var version = (await client.ShellAsync(device.TransportId, "getprop ro.build.version.release", ct).ConfigureAwait(false)).Trim();
+                // 合并为单条 shell，避免每设备 3 次独立连接。
+                var output = await client.ShellAsync(
+                    device.TransportId,
+                    "getprop ro.serialno; getprop ro.product.model; getprop ro.build.version.release",
+                    ct).ConfigureAwait(false);
+                var lines = output.Replace("\r\n", "\n").Split('\n');
+                var serialno = lines.Length > 0 ? lines[0].Trim() : string.Empty;
+                var model = lines.Length > 1 ? lines[1].Trim() : string.Empty;
+                var version = lines.Length > 2 ? lines[2].Trim() : string.Empty;
                 return new DeviceInfo(
                     string.IsNullOrWhiteSpace(serialno) ? device.Serial : serialno,
                     string.IsNullOrWhiteSpace(model) ? device.Model : model,

@@ -11,6 +11,7 @@ public sealed class ChannelFileWriter : IAsyncDisposable
     private readonly Channel<byte[]> _channel;
     private readonly FileStream _file;
     private readonly Task _pump;
+    private Exception? _fault;
 
     public ChannelFileWriter(string path, int capacityChunks = 256)
     {
@@ -35,22 +36,42 @@ public sealed class ChannelFileWriter : IAsyncDisposable
 
     private async Task PumpAsync()
     {
-        await foreach (var chunk in _channel.Reader.ReadAllAsync().ConfigureAwait(false))
-            await _file.WriteAsync(chunk).ConfigureAwait(false);
-        await _file.FlushAsync().ConfigureAwait(false);
+        try
+        {
+            await foreach (var chunk in _channel.Reader.ReadAllAsync().ConfigureAwait(false))
+                await _file.WriteAsync(chunk).ConfigureAwait(false);
+            await _file.FlushAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // 落盘异常：记录并带异常完成 Channel，让生产者解除阻塞并知悉失败
+            _fault = ex;
+            _channel.Writer.TryComplete(ex);
+            return;
+        }
+        _channel.Writer.TryComplete();
     }
 
     /// <summary>结束写入并等待全部落盘。</summary>
     public async Task CompleteAsync()
     {
         _channel.Writer.TryComplete();
-        try { await _pump.ConfigureAwait(false); } catch { /* 消费者异常已在落盘侧处理 */ }
+        await _pump.ConfigureAwait(false);
+        if (_fault is not null)
+            throw _fault;
         await _file.FlushAsync().ConfigureAwait(false);
     }
 
     public async ValueTask DisposeAsync()
     {
-        await CompleteAsync().ConfigureAwait(false);
-        await _file.DisposeAsync().ConfigureAwait(false);
+        try
+        {
+            await CompleteAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            // 即使 CompleteAsync 抛出，也必须释放文件句柄
+            await _file.DisposeAsync().ConfigureAwait(false);
+        }
     }
 }

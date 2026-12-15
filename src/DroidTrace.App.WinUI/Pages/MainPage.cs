@@ -130,6 +130,10 @@ public sealed class MainPage : Component
                     await svc.StartCaptureAsync(preset);
                 }
             }
+            catch (Exception ex)
+            {
+                svc.SetNotice($"操作失败：{ex.Message}", isError: true);
+            }
             finally
             {
                 svc.Poll();
@@ -139,21 +143,42 @@ public sealed class MainPage : Component
 
         async void Marker()
         {
-            await svc.AddMarkerAsync("复现打点");
-            svc.Poll();
-            setSnap(svc.Snapshot());
+            try
+            {
+                await svc.AddMarkerAsync("复现打点");
+                svc.Poll();
+                setSnap(svc.Snapshot());
+            }
+            catch (Exception ex)
+            {
+                svc.SetNotice($"打点失败：{ex.Message}", isError: true);
+            }
         }
 
         async void Shot()
         {
-            await svc.CaptureScreenshotAsync();
-            setSnap(svc.Snapshot());
+            try
+            {
+                await svc.CaptureScreenshotAsync();
+                setSnap(svc.Snapshot());
+            }
+            catch (Exception ex)
+            {
+                svc.SetNotice($"截屏失败：{ex.Message}", isError: true);
+            }
         }
 
         async void RefreshDevices()
         {
-            await svc.RefreshDevicesAsync();
-            setSnap(svc.Snapshot());
+            try
+            {
+                await svc.RefreshDevicesAsync();
+                setSnap(svc.Snapshot());
+            }
+            catch (Exception ex)
+            {
+                svc.SetNotice($"刷新设备失败：{ex.Message}", isError: true);
+            }
         }
 
         void SelectLink(int tid)

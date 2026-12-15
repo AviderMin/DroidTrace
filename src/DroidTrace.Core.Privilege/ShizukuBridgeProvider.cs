@@ -19,7 +19,16 @@ public sealed class ShizukuBridgeProvider : ICaptureProvider
 
     public async Task<CaptureCapabilities> ProbeAsync(CancellationToken ct = default)
     {
-        var available = await _bridge.ConnectAsync(ct).ConfigureAwait(false);
+        bool available;
+        try
+        {
+            available = await _bridge.ConnectAsync(ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // 连接失败按“不可用”降级处理，与 CapabilityProbe.SafeConnectAsync 语义一致，不向上抛。
+            available = false;
+        }
         var facts = new DevicePrivilegeFacts(_runsAsRoot, available, available && _runsAsRoot);
         return CapabilityMatrix.Build(CaptureMode.Shizuku, facts);
     }

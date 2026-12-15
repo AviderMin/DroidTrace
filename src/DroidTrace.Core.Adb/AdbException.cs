@@ -4,5 +4,4 @@ namespace DroidTrace.Core.Adb;
 public sealed class AdbException : Exception
 {
     public AdbException(string message) : base(message) { }
-    public AdbException(string message, Exception inner) : base(message, inner) { }
 }

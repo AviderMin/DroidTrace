@@ -15,12 +15,19 @@ public sealed record AnomalyHit(AnomalyKind Kind, string Line);
 /// <summary>实时异常扫描：FATAL EXCEPTION / ANR in / Fatal signal / Tombstone。</summary>
 public sealed class AnomalyWatcher
 {
+    private static readonly TimeSpan PatternTimeout = TimeSpan.FromSeconds(1);
+
     private static readonly (AnomalyKind Kind, Regex Pattern)[] Patterns =
     {
-        (AnomalyKind.FatalException, new Regex(@"FATAL EXCEPTION", RegexOptions.Compiled | RegexOptions.IgnoreCase)),
-        (AnomalyKind.Anr, new Regex(@"ANR in ", RegexOptions.Compiled | RegexOptions.IgnoreCase)),
-        (AnomalyKind.NativeCrash, new Regex(@"Fatal signal \d+", RegexOptions.Compiled | RegexOptions.IgnoreCase)),
-        (AnomalyKind.Tombstone, new Regex(@"\b(tombstone|tombstoned)\b", RegexOptions.Compiled | RegexOptions.IgnoreCase)),
+        (AnomalyKind.FatalException, new Regex(@"FATAL EXCEPTION", RegexOptions.Compiled | RegexOptions.IgnoreCase, PatternTimeout)),
+        (AnomalyKind.Anr, new Regex(@"ANR in ", RegexOptions.Compiled | RegexOptions.IgnoreCase, PatternTimeout)),
+        (AnomalyKind.NativeCrash, new Regex(@"Fatal signal \d+", RegexOptions.Compiled | RegexOptions.IgnoreCase, PatternTimeout)),
+        // 收紧 tombstone：仅匹配真正的崩溃特征，避免把含 "tombstone" 字样的正常日志误报
+        (AnomalyKind.Tombstone, new Regex(
+            @"\*\*\* \*\*\* \*\*\*" +   // tombstone 崩溃横幅
+            @"|>>> " +                   // debuggerd / 崩溃转储头
+            @"|^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+F\s+\S*tombstoned", // level=F 且 tag 含 tombstoned
+            RegexOptions.Compiled | RegexOptions.IgnoreCase, PatternTimeout)),
     };
 
     private long _totalHits;

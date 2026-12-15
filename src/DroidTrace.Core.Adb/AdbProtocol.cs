@@ -200,7 +200,8 @@ public static class AdbProtocol
                 continue;
 
             var ip = match.Groups["ip6"].Success ? match.Groups["ip6"].Value : match.Groups["ip4"].Value;
-            var port = int.Parse(match.Groups["port"].Value);
+            if (!int.TryParse(match.Groups["port"].Value, out var port))
+                continue;
             var name = tokens[0];
             var type = tokens.Length >= 3 ? tokens[1] : DeriveMdnsType(name);
             list.Add(new MdnsService(name, type, ip, port, line));

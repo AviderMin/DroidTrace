@@ -13,6 +13,8 @@ public sealed class AdbClient
 {
     private static readonly Regex InetPattern = new(@"inet\s+(\d{1,3}(?:\.\d{1,3}){3})", RegexOptions.Compiled);
 
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
+
     private readonly string _host;
     private readonly int _port;
 
@@ -22,14 +24,25 @@ public sealed class AdbClient
         _port = port;
     }
 
-    public static AdbClient CreateDefault() => new();
-
     private async Task<TcpClient> ConnectAsync(CancellationToken ct)
     {
         var client = new TcpClient { NoDelay = true };
         try
         {
-            await client.ConnectAsync(_host, _port, ct).ConfigureAwait(false);
+            // 开启 TCP keepalive：僵死对端最终会被 OS 探测并重置，避免长生命周期流永久挂起。
+            TryConfigureKeepAlive(client.Client);
+
+            // 连接阶段单独限时：server 卡死时 ConnectAsync 可能无限等待，从而冻结设备列表。
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(ConnectTimeout);
+            try
+            {
+                await client.ConnectAsync(_host, _port, timeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new IOException($"连接 ADB server {_host}:{_port} 超时（{ConnectTimeout.TotalSeconds:0} 秒）。");
+            }
         }
         catch
         {
@@ -37,6 +50,22 @@ public sealed class AdbClient
             throw;
         }
         return client;
+    }
+
+    /// <summary>尽力开启 socket keepalive 并设置探测参数；不支持的平台忽略。</summary>
+    private static void TryConfigureKeepAlive(Socket socket)
+    {
+        try
+        {
+            socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 30);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 5);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
+        }
+        catch
+        {
+            // 少数平台不支持这些 TCP 选项，KeepAlive 已尽力开启。
+        }
     }
 
     /// <summary>确保 adb server 在监听：连不上才启动一次。</summary>

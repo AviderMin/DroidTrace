@@ -46,6 +46,14 @@ public sealed class AdbProvider : ICaptureProvider
                 new ShellCommand("dumpsys meminfo; dumpsys gfxinfo; dumpsys battery; dumpsys activity; dumpsys package d")));
         }
 
+        if (capabilities.Has(Capability.Dropbox))
+            jobs.Add(new CaptureJob("dropbox", CaptureKind.Dropbox, "dumps/dropbox.txt",
+                new ShellCommand("dumpsys dropbox --print")));
+
+        if (capabilities.Has(Capability.Bugreport))
+            jobs.Add(new CaptureJob("bugreport", CaptureKind.Bugreport, "dumps/bugreport.txt",
+                new ShellCommand("bugreport")));
+
         if (capabilities.Has(Capability.LogcatRadio))
             jobs.Add(new CaptureJob("logcat_radio", CaptureKind.Other, "logs/logcat_radio.txt",
                 new ExecOutCommand("logcat -b radio -v threadtime")));

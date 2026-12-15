@@ -25,10 +25,27 @@ public static class AdbServer
         };
         using var process = Process.Start(psi)
             ?? throw new AdbException("无法启动 adb server 进程。");
-        await process.WaitForExitAsync(ct).ConfigureAwait(false);
+
+        // 重定向后必须并发排空 stdout/stderr，否则管道缓冲写满会让子进程阻塞、WaitForExit 死锁。
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
+
+        try
+        {
+            await process.WaitForExitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // 取消时终止子进程，避免残留 adb.exe 进程。
+            try { process.Kill(entireProcessTree: true); } catch { /* 尽力而为 */ }
+            try { await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false); } catch { /* 排空失败忽略 */ }
+            throw;
+        }
+
+        await stdoutTask.ConfigureAwait(false);
+        var err = await stderrTask.ConfigureAwait(false);
         if (process.ExitCode != 0)
         {
-            var err = await process.StandardError.ReadToEndAsync(ct).ConfigureAwait(false);
             throw new AdbException($"adb start-server 失败(exit {process.ExitCode}): {err}");
         }
     }

@@ -20,6 +20,7 @@ public sealed class WorkspaceService : IAsyncDisposable
     private readonly CaptureCoordinator _coordinator;
     private readonly string _workRoot;
     private readonly CancellationTokenSource _serviceCts = new();
+    private readonly EventHandler _processExitHandler;
 
     private readonly object _gate = new();
     private readonly Dictionary<int, ActiveCapture> _captures = new();
@@ -74,10 +75,11 @@ public sealed class WorkspaceService : IAsyncDisposable
         _devices.DeviceOnline += OnDeviceOnline;
         _devices.DeviceOffline += OnDeviceOffline;
 
-        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        _processExitHandler = (_, _) =>
         {
             try { DisposeAsync().AsTask().Wait(3000); } catch { }
         };
+        AppDomain.CurrentDomain.ProcessExit += _processExitHandler;
     }
 
     public string WorkRoot => _workRoot;
@@ -153,6 +155,7 @@ public sealed class WorkspaceService : IAsyncDisposable
     private void OnDeviceOffline(DeviceSessionContext session)
     {
         CancellationTokenSource? perfCts = null;
+        ActiveCapture? cap = null;
         lock (_gate)
         {
             _probedOnlineTids.Remove(session.TransportId);
@@ -162,9 +165,15 @@ public sealed class WorkspaceService : IAsyncDisposable
             _livePerfUsingRoot.Remove(session.TransportId);
             if (_livePerfCts.Remove(session.TransportId, out var c))
                 perfCts = c;
+            // 设备离线即取消并移除残留采集与日志/性能缓存，避免僵尸任务与无界内存增长（此处不打包）
+            if (_captures.Remove(session.TransportId, out var removedCap))
+                cap = removedCap;
+            _deviceLogs.Remove(session.TransportId);
+            _devicePerf.Remove(session.TransportId);
         }
         try { perfCts?.Cancel(); } catch { }
         try { perfCts?.Dispose(); } catch { }
+        try { cap?.Cts.Cancel(); } catch { }
         BumpState();
         BumpPerf();
     }
@@ -410,6 +419,10 @@ public sealed class WorkspaceService : IAsyncDisposable
             if (_selectedTid == transportId)
                 return;
             _selectedTid = transportId;
+            // 切换设备时清空截图相关字段，避免显示上一台设备的画面或错误
+            _lastScreenshot = null;
+            _screenshotLoading = false;
+            _screenshotError = null;
         }
         BumpState();
     }
@@ -455,6 +468,13 @@ public sealed class WorkspaceService : IAsyncDisposable
                 _selectedTid = link;
                 result = link;
                 changed = prev != _selectedTid;
+                if (changed)
+                {
+                    // 选中设备变化时清空截图状态，避免串台
+                    _lastScreenshot = null;
+                    _screenshotLoading = false;
+                    _screenshotError = null;
+                }
             }
         }
         if (changed)
@@ -503,7 +523,6 @@ public sealed class WorkspaceService : IAsyncDisposable
         }
 
         try { prevCts?.Cancel(); } catch { }
-        try { prevCts?.Dispose(); } catch { }
         BumpPerf();
     }
 
@@ -867,7 +886,6 @@ public sealed class WorkspaceService : IAsyncDisposable
                 return null;
             if (tid is null || !_captures.TryGetValue(tid.Value, out cap))
                 return _lastExport;
-            _captures.Remove(tid.Value);
             _isBusy = true;
             _busyText = "正在停止抓取并打包诊断 ZIP…";
             exportDir = Settings.ExportDirectory;
@@ -877,7 +895,12 @@ public sealed class WorkspaceService : IAsyncDisposable
         try
         {
             var export = await _coordinator.StopAsync(cap, RedactEnabled, exportDir, ct).ConfigureAwait(false);
-            lock (_gate) _lastExport = export;
+            // 打包成功后再移除采集条目；失败则保留以便重试
+            lock (_gate)
+            {
+                _captures.Remove(tid.Value);
+                _lastExport = export;
+            }
             SetNotice($"诊断包已生成：{Path.GetFileName(export.ZipPath)}（{CaptureFormat.Bytes(export.ZipSizeBytes)}）");
             return export;
         }
@@ -1050,6 +1073,11 @@ public sealed class WorkspaceService : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         try { _serviceCts.Cancel(); } catch { }
+
+        // 解除订阅，避免旧实例被事件/ProcessExit 强引用而无法回收
+        _devices.DeviceOnline -= OnDeviceOnline;
+        _devices.DeviceOffline -= OnDeviceOffline;
+        AppDomain.CurrentDomain.ProcessExit -= _processExitHandler;
 
         Task[] liveTasks;
         CancellationTokenSource[] perfCtsList;

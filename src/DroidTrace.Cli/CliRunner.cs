@@ -139,6 +139,8 @@ public static class CliParser
         if (pos.Count == 0)
             throw new ArgumentException($"wireless {op} 需要提供 <host[:port]>。");
         var (host, port) = SplitHostPort(pos[0], pos.Count > 1 && int.TryParse(pos[1], out var p) ? p : 5555);
+        if (port is < 1 or > 65535)
+            throw new ArgumentException($"wireless {op} 端口非法：{port}（应在 1..65535）。");
         return factory(host, port);
     }
 
@@ -149,6 +151,10 @@ public static class CliParser
         var (host, port) = SplitHostPort(pos[0], 0);
         if (port <= 0)
             throw new ArgumentException("wireless pair 必须提供明确的配对端口，例如 192.168.1.5:37123 123456。");
+        if (port > 65535)
+            throw new ArgumentException($"wireless pair 端口非法：{port}（应在 1..65535）。");
+        if (!pos[1].All(char.IsDigit))
+            throw new ArgumentException($"无线配对码应为纯数字：{pos[1]}");
         return new CliCommand.WirelessPair(host, port, pos[1], json);
     }
 
@@ -179,10 +185,18 @@ public static class CliParser
 
     private static string? GetOpt(string[] args, string longOpt, string shortOpt)
     {
-        for (var i = 1; i < args.Length - 1; i++)
+        for (var i = 1; i < args.Length; i++)
         {
-            if (args[i] == longOpt || args[i] == shortOpt)
+            var a = args[i];
+            // 支持 --opt=value
+            if (a.StartsWith(longOpt + "=", StringComparison.Ordinal))
+                return a[(longOpt.Length + 1)..];
+            if (a == longOpt || a == shortOpt)
+            {
+                if (i + 1 >= args.Length || args[i + 1].StartsWith("-", StringComparison.Ordinal))
+                    throw new ArgumentException($"选项 {a} 缺少取值。");
                 return args[i + 1];
+            }
         }
         return null;
     }
@@ -224,6 +238,8 @@ DroidTrace CLI & MCP Server — Android 系统级抓包与 AI 控制工具
         TextWriter stderr,
         CancellationToken ct = default)
     {
+        var wantsJson = args.Any(a => a is "--json" or "-j");
+
         CliCommand command;
         try
         {
@@ -231,7 +247,10 @@ DroidTrace CLI & MCP Server — Android 系统级抓包与 AI 控制工具
         }
         catch (Exception ex)
         {
-            await stderr.WriteLineAsync($"参数错误：{ex.Message}").ConfigureAwait(false);
+            if (wantsJson)
+                await stdout.WriteLineAsync(JsonSerializer.Serialize(new { error = new { message = ex.Message } }, PrettyJson)).ConfigureAwait(false);
+            else
+                await stderr.WriteLineAsync($"参数错误：{ex.Message}").ConfigureAwait(false);
             return 2;
         }
 
@@ -386,7 +405,10 @@ DroidTrace CLI & MCP Server — Android 系统级抓包与 AI 控制工具
         }
         catch (Exception ex)
         {
-            await stderr.WriteLineAsync($"执行失败：{ex.Message}").ConfigureAwait(false);
+            if (wantsJson)
+                await stdout.WriteLineAsync(JsonSerializer.Serialize(new { error = new { message = ex.Message } }, PrettyJson)).ConfigureAwait(false);
+            else
+                await stderr.WriteLineAsync($"执行失败：{ex.Message}").ConfigureAwait(false);
             return 1;
         }
     }

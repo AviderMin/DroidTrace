@@ -40,7 +40,7 @@ public static class SummaryBuilder
     {
         ArgumentNullException.ThrowIfNull(s);
         var sb = new StringBuilder();
-        sb.AppendLine($"# {s.Title}");
+        sb.AppendLine($"# {Inline(s.Title)}");
         sb.AppendLine();
         sb.AppendLine($"> DroidTrace 诊断报告 · 抓取模式 **{s.Mode.Badge()}**");
         sb.AppendLine();
@@ -49,15 +49,15 @@ public static class SummaryBuilder
         sb.AppendLine();
         sb.AppendLine("| 项 | 值 |");
         sb.AppendLine("| --- | --- |");
-        sb.AppendLine($"| 机型 | {s.Device.Manufacturer} {s.Device.Model} |");
-        sb.AppendLine($"| Android 版本 | {s.Device.AndroidVersion} (SDK {s.Device.SdkInt}) |");
-        sb.AppendLine($"| ROM / Build | {s.Device.RomBuild} |");
-        sb.AppendLine($"| 内核 | {s.Device.KernelVersion} |");
-        sb.AppendLine($"| 序列号 | {s.Device.SerialNo} |");
+        sb.AppendLine($"| 机型 | {Cell(s.Device.Manufacturer)} {Cell(s.Device.Model)} |");
+        sb.AppendLine($"| Android 版本 | {Cell(s.Device.AndroidVersion)} (SDK {s.Device.SdkInt}) |");
+        sb.AppendLine($"| ROM / Build | {Cell(s.Device.RomBuild)} |");
+        sb.AppendLine($"| 内核 | {Cell(s.Device.KernelVersion)} |");
+        sb.AppendLine($"| 序列号 | {Cell(s.Device.SerialNo)} |");
         if (!string.IsNullOrWhiteSpace(s.Device.Connection))
-            sb.AppendLine($"| 连接方式 | {s.Device.Connection} |");
+            sb.AppendLine($"| 连接方式 | {Cell(s.Device.Connection)} |");
         if (!string.IsNullOrWhiteSpace(s.Device.Endpoint))
-            sb.AppendLine($"| 连接端点 | {s.Device.Endpoint} |");
+            sb.AppendLine($"| 连接端点 | {Cell(s.Device.Endpoint)} |");
         sb.AppendLine();
 
         sb.AppendLine("## 抓取时间轴");
@@ -66,7 +66,7 @@ public static class SummaryBuilder
         sb.AppendLine($"- 结束：{s.StoppedAt:yyyy-MM-dd HH:mm:ss zzz}");
         sb.AppendLine($"- 时长：{(s.StoppedAt - s.StartedAt).TotalSeconds:F1}s");
         if (!string.IsNullOrWhiteSpace(s.UserNote))
-            sb.AppendLine($"- 用户备注：{s.UserNote}");
+            sb.AppendLine($"- 用户备注：{Inline(s.UserNote)}");
         sb.AppendLine();
 
         AppendJobStatusTable(sb, s.JobResults);
@@ -83,8 +83,8 @@ public static class SummaryBuilder
             foreach (var m in s.Markers.OrderBy(m => m.Elapsed))
             {
                 var stamp = m.Elapsed.ToString(@"mm\:ss");
-                var shot = m.ScreenshotPath is null ? string.Empty : $"（截图：{m.ScreenshotPath}）";
-                sb.AppendLine($"- `{stamp}` {m.Label}{shot}");
+                var shot = m.ScreenshotPath is null ? string.Empty : $"（截图：{Inline(m.ScreenshotPath)}）";
+                sb.AppendLine($"- `{stamp}` {Inline(m.Label)}{shot}");
             }
         }
         sb.AppendLine();
@@ -96,14 +96,14 @@ public static class SummaryBuilder
         {
             sb.AppendLine("- 崩溃摘要：");
             foreach (var crash in s.DetectedCrashes.Take(20))
-                sb.AppendLine($"  - `{crash}`");
+                sb.AppendLine($"  - `{Inline(crash)}`");
         }
         sb.AppendLine();
 
         sb.AppendLine("## 归档内容");
         sb.AppendLine();
         foreach (var file in s.Files.OrderBy(f => f))
-            sb.AppendLine($"- `{file}`");
+            sb.AppendLine($"- `{Inline(file)}`");
 
         return sb.ToString();
     }
@@ -119,9 +119,9 @@ public static class SummaryBuilder
         sb.AppendLine("| --- | --- | --- | --- | --- |");
         foreach (var job in jobs.OrderBy(j => j.JobId))
         {
-            var error = (job.ErrorMessage ?? string.Empty).Replace("|", "\\|");
+            var error = Cell(job.ErrorMessage);
             if (error.Length > 80) error = error[..80] + "…";
-            sb.AppendLine($"| {job.JobId} | {job.Status} | {job.BytesWritten} | {job.DurationMs} | {error} |");
+            sb.AppendLine($"| {Cell(job.JobId)} | {Cell(job.Status.ToString())} | {job.BytesWritten} | {job.DurationMs} | {error} |");
         }
         sb.AppendLine();
     }
@@ -150,8 +150,16 @@ public static class SummaryBuilder
             sb.AppendLine("| CPU 集群 | 均值 (MHz) | 峰值 (MHz) | 上限 (MHz) |");
             sb.AppendLine("| --- | --- | --- | --- |");
             foreach (var c in stats.CpuClusters)
-                sb.AppendLine($"| {c.Label} | {c.AvgMhz} | {c.PeakMhz} | {c.MaxMhz} |");
+                sb.AppendLine($"| {Cell(c.Label)} | {c.AvgMhz} | {c.PeakMhz} | {c.MaxMhz} |");
             sb.AppendLine();
         }
     }
+
+    /// <summary>表格单元格转义：避免 | 破坏列、换行断表。</summary>
+    private static string Cell(string? value)
+        => (value ?? string.Empty).Replace("|", "\\|").Replace("\r", " ").Replace("\n", " ");
+
+    /// <summary>行内文本转义：去掉换行、转义反引号，避免注入额外 Markdown 结构。</summary>
+    private static string Inline(string? value)
+        => (value ?? string.Empty).Replace("\r", " ").Replace("\n", " ").Replace("`", "'");
 }

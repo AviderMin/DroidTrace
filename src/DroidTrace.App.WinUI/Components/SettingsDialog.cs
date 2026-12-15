@@ -61,17 +61,25 @@ public sealed class SettingsDialog : Component<SettingsDialogProps>
 
         void SelectTheme(int idx)
         {
-            setThemeIdx(idx);
-            var mode = IndexToTheme(idx);
-            var next = new AppSettingsData(
-                ThemeMode: mode,
-                DefaultPreset: IndexToPreset(presetIdx),
-                DefaultRedact: defaultRedact,
-                AutoProbeRootOnConnect: autoRoot,
-                AutoScreenshotOnConnect: autoShot,
-                ExportDirectory: exportDir);
-            svc.UpdateSettings(next);
-            onThemeChanged(AppSettings.ToElementTheme(mode));
+            try
+            {
+                setThemeIdx(idx);
+                var mode = IndexToTheme(idx);
+                var next = new AppSettingsData(
+                    ThemeMode: mode,
+                    DefaultPreset: IndexToPreset(presetIdx),
+                    DefaultRedact: defaultRedact,
+                    AutoProbeRootOnConnect: autoRoot,
+                    AutoScreenshotOnConnect: autoShot,
+                    ExportDirectory: exportDir);
+                svc.UpdateSettings(next);
+                onThemeChanged(AppSettings.ToElementTheme(mode));
+            }
+            catch (Exception ex)
+            {
+                setFeedbackError(true);
+                setFeedback("切换主题失败：" + ex.Message);
+            }
         }
 
         void SaveAll()

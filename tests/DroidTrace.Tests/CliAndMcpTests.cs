@@ -155,4 +155,29 @@ public sealed class CliAndMcpTests
         Assert.AreEqual("", perfErr.ToString());
         Assert.IsTrue(perfOut.ToString().Contains("5931", StringComparison.Ordinal));
     }
+
+    [TestMethod]
+    public void CliParser_SupportsInlineValueAndRejectsMissingValue()
+    {
+        var cap = (CliCommand.Capture)CliParser.Parse(["capture", "--duration=60", "-p", "system"]);
+        Assert.AreEqual(60, cap.DurationSeconds);
+        Assert.AreEqual(CapturePreset.SystemDiagnosis, cap.Preset);
+
+        Assert.ThrowsExactly<ArgumentException>(() => CliParser.Parse(["screenshot", "-o"]));
+    }
+
+    [TestMethod]
+    public async Task McpServer_BatchArray_ReturnsArrayOfResponses()
+    {
+        var batch = """[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"ping"}]""";
+        var server = new McpServer(new FakeEngine());
+
+        var response = await server.ProcessLineAsync(batch);
+
+        Assert.IsNotNull(response);
+        using var doc = JsonDocument.Parse(response!);
+        Assert.AreEqual(JsonValueKind.Array, doc.RootElement.ValueKind);
+        Assert.AreEqual(2, doc.RootElement.GetArrayLength());
+        Assert.AreEqual(1, doc.RootElement[0].GetProperty("id").GetInt32());
+    }
 }

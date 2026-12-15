@@ -16,6 +16,7 @@ public sealed class AdbSyncClient : IAsyncDisposable
     public const uint Mode0644 = 0x81A4; // 0100644
     public const uint Mode0755 = 0x81ED; // 0100755
     private const int MaxDataChunk = 64 * 1024;
+    private const int MaxNameLength = 4096;
 
     private readonly Stream _stream;
     private readonly object? _owner;
@@ -51,6 +52,11 @@ public sealed class AdbSyncClient : IAsyncDisposable
         await _stream.ReadExactlyAsync(buffer, ct).ConfigureAwait(false);
         var id = Encoding.ASCII.GetString(buffer, 0, 4);
         var length = (int)BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(4));
+        // uint32 转 int 后为负说明长度超出上限；DATA 负载上限 64KB，避免对损坏帧巨量分配。
+        if (length < 0)
+            throw new AdbException($"sync 帧 '{id}' 长度非法: {length}");
+        if (id == "DATA" && length > MaxDataChunk)
+            throw new AdbException($"sync DATA 帧超出上限: {length} 字节");
         return (id, length);
     }
 
@@ -113,6 +119,9 @@ public sealed class AdbSyncClient : IAsyncDisposable
             }
             else if (id == "FAIL")
             {
+                // FAIL 帧：id + 4 字节消息长度 + 消息体；前 8 字节已读，读掉消息体保持流对齐后再抛。
+                if (length > 0)
+                    await _stream.ReadExactlyAsync(new byte[length], ct).ConfigureAwait(false);
                 throw new AdbException("sync RECV 失败(FAIL)");
             }
             else
@@ -133,7 +142,7 @@ public sealed class AdbSyncClient : IAsyncDisposable
         while (true)
         {
             // DENT 布局：id(4) + mode(4) + size(4) + time(4) + namelen(4) + name(namelen)。
-            // ReadHeaderAsync 读到的 8 字节即 id + mode；DONE 仅读 id 后即可结束（其后可能残留零字节）。
+            // ReadHeaderAsync 读到的 8 字节即 id + mode；DONE 亦为完整 20 字节帧，需额外补读。
             var (id, mode) = await ReadHeaderAsync(ct).ConfigureAwait(false);
             if (id == "DENT")
             {
@@ -142,6 +151,8 @@ public sealed class AdbSyncClient : IAsyncDisposable
                 var size = BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(0));
                 var time = BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(4));
                 var namelen = (int)BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(8));
+                if (namelen < 0 || namelen > MaxNameLength)
+                    throw new AdbException($"sync DENT 名称长度非法: {namelen}");
                 var name = string.Empty;
                 if (namelen > 0)
                 {
@@ -153,10 +164,15 @@ public sealed class AdbSyncClient : IAsyncDisposable
             }
             else if (id == "DONE")
             {
+                // LIST 的终止 DONE 是完整 20 字节 DENT 帧，ReadHeaderAsync 只读了前 8 字节，需再读掉 12 字节保持流对齐。
+                await _stream.ReadExactlyAsync(new byte[12], ct).ConfigureAwait(false);
                 break;
             }
             else if (id == "FAIL")
             {
+                // FAIL 帧：前 8 字节（id + 消息长度）已读，读掉消息体后再抛，保持流对齐。
+                if (mode > 0)
+                    await _stream.ReadExactlyAsync(new byte[mode], ct).ConfigureAwait(false);
                 throw new AdbException("sync LIST 失败(FAIL)");
             }
             else

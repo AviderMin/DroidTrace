@@ -182,19 +182,19 @@ public static class PerfMetricsParser
         var clusters = ParseCpuClusters(fields.GetValueOrDefault("cpu"));
 
         var rawGpu = TryParseDouble(fields.GetValueOrDefault("gpu"));
-        int? gpuMhz = rawGpu is > 0 ? NormalizeToMhz(rawGpu.Value) : null;
+        int? gpuMhz = rawGpu is >= 0 ? NormalizeToMhz(rawGpu.Value) : null;
         var rawGpuMax = TryParseDouble(fields.GetValueOrDefault("gpu_max"));
-        int? gpuMaxMhz = rawGpuMax is > 0 ? NormalizeToMhz(rawGpuMax.Value) : null;
+        int? gpuMaxMhz = rawGpuMax is >= 0 ? NormalizeToMhz(rawGpuMax.Value) : null;
         var gpuBusy = ParseBusyPercent(fields.GetValueOrDefault("gpu_busy"));
         var gpuSource = NullIfEmpty(fields.GetValueOrDefault("gpu_src"));
 
         var ddrUnit = NullIfEmpty(fields.GetValueOrDefault("ddr_unit"));
         var rawDdr = TryParseDouble(fields.GetValueOrDefault("ddr"));
         var rawDdrMax = TryParseDouble(fields.GetValueOrDefault("ddr_max"));
-        double? ddrValue = rawDdr is > 0
+        double? ddrValue = rawDdr is >= 0
             ? (string.Equals(ddrUnit, "MHz", StringComparison.OrdinalIgnoreCase) ? NormalizeToMhz(rawDdr.Value) : rawDdr.Value)
             : null;
-        double? ddrMax = rawDdrMax is > 0
+        double? ddrMax = rawDdrMax is >= 0
             ? (string.Equals(ddrUnit, "MHz", StringComparison.OrdinalIgnoreCase) ? NormalizeToMhz(rawDdrMax.Value) : rawDdrMax.Value)
             : null;
         var ddrSource = NullIfEmpty(fields.GetValueOrDefault("ddr_src"));
@@ -229,18 +229,33 @@ public static class PerfMetricsParser
         if (string.IsNullOrWhiteSpace(rawCpus))
             return string.Empty;
 
-        var nums = rawCpus
-            .Split(['-', ' ', ','], StringSplitOptions.RemoveEmptyEntries)
-            .Select(s => int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? (int?)n : null)
-            .Where(n => n.HasValue)
-            .Select(n => n!.Value)
-            .Distinct()
-            .OrderBy(n => n)
-            .ToArray();
+        // 先按空格/逗号分词；每个 token 可能是单值 "3"、区间 "0-3"，
+        // 也可能是 shell related_cpus 拼出的多段 "-" 列表（如 "0-1-2-3"）。
+        var set = new SortedSet<int>();
+        foreach (var token in rawCpus.Split([' ', ','], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = token.Split('-', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 2
+                && int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var lo)
+                && int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var hi)
+                && hi >= lo)
+            {
+                // a-b 区间展开
+                for (var n = lo; n <= hi && n - lo < 1024; n++)
+                    set.Add(n);
+            }
+            else
+            {
+                foreach (var p in parts)
+                    if (int.TryParse(p, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n))
+                        set.Add(n);
+            }
+        }
 
-        if (nums.Length == 0)
+        if (set.Count == 0)
             return rawCpus.Trim();
 
+        var nums = set.ToArray();
         var ranges = new List<string>();
         var start = nums[0];
         var prev = nums[0];
@@ -299,7 +314,12 @@ public static class PerfMetricsParser
     }
 
     private static double? TryParseDouble(string? s)
-        => double.TryParse(s?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : null;
+    {
+        if (!double.TryParse(s?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v))
+            return null;
+        // 过滤 NaN / Infinity，避免污染后续统计
+        return double.IsFinite(v) ? v : null;
+    }
 
     private static int? ParseBusyPercent(string? raw)
     {

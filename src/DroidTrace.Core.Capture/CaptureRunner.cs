@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Formats.Tar;
 using System.Text;
+using System.Text.RegularExpressions;
 using DroidTrace.Core.Adb;
 using DroidTrace.Core.Privilege;
 
@@ -21,6 +22,8 @@ public sealed class CaptureRunner
     private readonly string _workDir;
     private readonly IShizukuBridge? _bridge;
     private readonly List<JobResult> _results = new();
+    // 设备文件名白名单，杜绝把任意内容拼进 su -c 造成命令注入
+    private static readonly Regex SafeDeviceName = new(@"^[A-Za-z0-9._-]+$", RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
     public CaptureRunner(AdbClient client, int transportId, string workDir, IShizukuBridge? bridge = null)
     {
@@ -146,7 +149,11 @@ public sealed class CaptureRunner
         }
 
         if (!failed && sink is not null)
-            bytes = sink.Written;
+        {
+            // 以实际落盘长度为准（入队字节数不等于真正写入文件的字节数）
+            try { bytes = new FileInfo(targetPath).Length; }
+            catch { bytes = 0; }
+        }
 
         var status = failed ? JobStatus.Failed : (bytes > 0 ? JobStatus.Succeeded : JobStatus.Empty);
         sw.Stop();
@@ -190,16 +197,27 @@ public sealed class CaptureRunner
             await using (stream.ConfigureAwait(false))
             {
                 using var reader = new TarReader(stream, leaveOpen: false);
+                var fullDir = Path.GetFullPath(dir);
                 TarEntry? entry;
                 while ((entry = await reader.GetNextEntryAsync(cancellationToken: ct).ConfigureAwait(false)) is not null)
                 {
                     if (entry.EntryType == TarEntryType.Directory)
                         continue;
-                    var name = Path.GetFileName(entry.Name);
-                    if (string.IsNullOrEmpty(name) || name is "." or "..")
+                    // 保留相对目录结构，避免同名文件被扁平化覆盖
+                    var safeRelative = NormalizeTarEntryName(entry.Name);
+                    if (safeRelative is null)
                         continue;
-                    var dest = Path.Combine(dir, name);
-                    await using var fs = File.Create(dest);
+                    var fullDest = Path.GetFullPath(Path.Combine(dir, safeRelative));
+                    // 防路径穿越：解包目标必须仍在工作目录内
+                    if (!fullDest.StartsWith(fullDir + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                        continue;
+                    var parent = Path.GetDirectoryName(fullDest);
+                    if (!string.IsNullOrEmpty(parent))
+                        Directory.CreateDirectory(parent);
+                    // 目标已存在则追加序号，避免覆盖
+                    if (File.Exists(fullDest))
+                        fullDest = NextAvailablePath(fullDest);
+                    await using var fs = File.Create(fullDest);
                     if (entry.DataStream is not null)
                         await entry.DataStream.CopyToAsync(fs, ct).ConfigureAwait(false);
                     total += fs.Length;
@@ -226,11 +244,14 @@ public sealed class CaptureRunner
             foreach (var raw in list.Split('\n'))
             {
                 var name = raw.Trim();
-                if (name.Length == 0 || name.Contains('/') || name.StartsWith('.'))
+                // 白名单校验 + 跳过含换行/路径分隔符的名称，杜绝命令注入
+                if (name.Length == 0 || name.Contains('\n') || name.Contains('\r')
+                    || name.Contains('/') || name.StartsWith('.') || !SafeDeviceName.IsMatch(name))
                     continue;
                 try
                 {
-                    var stream = await _client.ExecOutAsync(_transportId, $"su -c \"cat {tar.DeviceDir}/{name}\"", ct).ConfigureAwait(false);
+                    var remotePath = $"{tar.DeviceDir}/{name}";
+                    var stream = await _client.ExecOutAsync(_transportId, $"su -c \"cat {ShellSingleQuote(remotePath)}\"", ct).ConfigureAwait(false);
                     var dest = Path.Combine(dir, name);
                     await using (stream.ConfigureAwait(false))
                     {
@@ -245,6 +266,45 @@ public sealed class CaptureRunner
         catch { /* 目录不可读 */ }
         return total;
     }
+
+    /// <summary>把 tar 条目名规范化为安全的相对路径；含 . / .. 或空段则返回 null 跳过。</summary>
+    private static string? NormalizeTarEntryName(string? name)
+    {
+        if (string.IsNullOrEmpty(name))
+            return null;
+        var rel = name.Replace('\\', '/');
+        // 兼容 tar -cf - . 产生的 "./" 前缀
+        while (rel.StartsWith("./", StringComparison.Ordinal))
+            rel = rel[2..];
+        rel = rel.TrimStart('/');
+        var parts = rel.Split('/');
+        var segs = new List<string>(parts.Length);
+        foreach (var p in parts)
+        {
+            if (p.Length == 0 || p is "." or "..")
+                return null;
+            segs.Add(p);
+        }
+        return segs.Count == 0 ? null : string.Join('/', segs);
+    }
+
+    /// <summary>目标已存在时在同目录追加 (n) 序号，返回可用路径。</summary>
+    private static string NextAvailablePath(string path)
+    {
+        var parent = Path.GetDirectoryName(path) ?? string.Empty;
+        var stem = Path.GetFileNameWithoutExtension(path);
+        var ext = Path.GetExtension(path);
+        for (var i = 1; ; i++)
+        {
+            var candidate = Path.Combine(parent, $"{stem} ({i}){ext}");
+            if (!File.Exists(candidate))
+                return candidate;
+        }
+    }
+
+    /// <summary>POSIX 单引号转义：内部单引号替换为 '\''，整体用单引号包裹。</summary>
+    private static string ShellSingleQuote(string value)
+        => "'" + value.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
 
     private static async Task PumpPerfStreamAsync(Stream source, StreamSink sink, CancellationToken ct)
     {

@@ -52,6 +52,14 @@ public sealed class AdbSyncTests
         return frame;
     }
 
+    // LIST 的终止帧 DONE 是完整 20 字节 DENT 头（name 为空）。
+    private static byte[] DoneDent()
+    {
+        var frame = new byte[20];
+        Encoding.ASCII.GetBytes("DONE", 0, 4, frame, 0);
+        return frame;
+    }
+
     [TestMethod]
     public async Task SendAsync_EmitsSendDataDoneFrames()
     {
@@ -92,7 +100,7 @@ public sealed class AdbSyncTests
     {
         var response = new List<byte>();
         response.AddRange(Dent("foo", AdbSyncClient.Mode0644, 10, 0));
-        response.AddRange(Frame("DONE", Array.Empty<byte>()));
+        response.AddRange(DoneDent());
         var fake = new FakeDuplexStream(response.ToArray());
         var sync = new AdbSyncClient(fake);
 
