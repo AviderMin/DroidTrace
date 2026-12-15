@@ -28,8 +28,8 @@ public sealed class CliAndMcpTests
         public Task<byte[]> GetScreenPngAsync(string? deviceSelector, CancellationToken ct = default)
             => Task.FromResult(new byte[] { 1, 2, 3 });
 
-        public Task<CliCaptureDto> CaptureBugreportAsync(string? deviceSelector, int durationSeconds, CapturePreset preset, bool redact, string? outZipPath, CancellationToken ct = default)
-            => Task.FromResult(new CliCaptureDto(7, "SN123", "Pixel 9", "Root", preset.ToString(), redact, durationSeconds, outZipPath ?? "out.zip", 2048, "# Report", []));
+        public Task<CliCaptureDto> CaptureBugreportAsync(string? deviceSelector, int durationSeconds, CapturePreset preset, string? outZipPath, CancellationToken ct = default)
+            => Task.FromResult(new CliCaptureDto(7, "SN123", "Pixel 9", "Root", preset.ToString(), durationSeconds, outZipPath ?? "out.zip", 2048, "# Report", []));
 
         public Task<CliShellDto> RunShellAsync(string? deviceSelector, string command, CancellationToken ct = default)
             => Task.FromResult(new CliShellDto(7, "SN123", command, "ok"));
@@ -121,11 +121,11 @@ public sealed class CliAndMcpTests
         var devs = (CliCommand.Devices)CliParser.Parse(["devices", "--json"]);
         Assert.IsTrue(devs.Json);
 
-        var cap = (CliCommand.Capture)CliParser.Parse(["capture", "-d", "7", "-t", "20", "-p", "crash", "--no-redact", "-o", "bug.zip", "--json"]);
+        var cap = (CliCommand.Capture)CliParser.Parse(["capture", "-d", "7", "-t", "20", "-p", "crash", "-o", "bug.zip", "--json"]);
         Assert.AreEqual("7", cap.Device);
         Assert.AreEqual(20, cap.DurationSeconds);
         Assert.AreEqual(CapturePreset.AppCrash, cap.Preset);
-        Assert.IsFalse(cap.Redact);
+        
         Assert.AreEqual("bug.zip", cap.OutZipPath);
         Assert.IsTrue(cap.Json);
 
@@ -312,5 +312,76 @@ public sealed class CliAndMcpTests
         StringAssert.Contains(actResp!, "home");
         StringAssert.Contains(launchResp!, "com.android.settings");
         StringAssert.Contains(curResp!, ".Settings");
+    }
+
+    [TestMethod]
+    public async Task Engine_RunShell_BlocksDestructiveCommandBeforeExecution()
+    {
+        var engine = new DroidTraceEngine();
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => engine.RunShellAsync(null, "rm -rf /data/", default));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => engine.RunShellAsync(null, "find /data -delete", default));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => engine.RunShellAsync(null, "echo $(id)", default));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => engine.RunShellAsync(null, "echo hi;su -c id", default));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => engine.RunShellAsync(null, "echo x 1>/dev/block/by-name/boot", default));
+    }
+
+    [TestMethod]
+    public async Task AgentBridgeClient_WhenDesktopOnlineAndBridgeReturnsError_FailsClosedOnAllControlledEndpoints()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        using var cts = new CancellationTokenSource();
+
+        // 模拟在线桌面端 Bridge 返回 HTTP 500，验证所有受控接口均抛出异常而不静默回落直连 ADB。
+        var serverTask = Task.Run(async () =>
+        {
+            var body = "{\"error\":\"bridge-internal-500\"}";
+            var resp = $"HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}";
+            var respBytes = System.Text.Encoding.ASCII.GetBytes(resp);
+            while (!cts.IsCancellationRequested)
+            {
+                try
+                {
+                    using var tcp = await listener.AcceptTcpClientAsync(cts.Token);
+                    using var s = tcp.GetStream();
+                    var buf = new byte[4096];
+                    _ = await s.ReadAsync(buf, cts.Token);
+                    await s.WriteAsync(respBytes, cts.Token);
+                }
+                catch { break; }
+            }
+        });
+
+        var descPath = Path.Combine(Path.GetTempPath(), $"dt_bridge_test_{Guid.NewGuid():N}.json");
+        try
+        {
+            await File.WriteAllTextAsync(descPath,
+                $$"""{"port":{{port}},"pid":{{Environment.ProcessId}},"token":"test-tok"}""");
+            var client = new AgentBridgeClient(descPath);
+
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+                () => client.TryExecuteActionAsync(new { action = "tap", x = 1, y = 2 }, default));
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+                () => client.TrySelectDeviceAsync("1", default));
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+                () => client.TryGetUiTreeAsync(null, default));
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+                () => client.TryGetScreenAsync(null, default));
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+                () => client.TryExecuteShellAsync(null, "getprop", 5, default));
+        }
+        finally
+        {
+            cts.Cancel();
+            listener.Stop();
+            try { await serverTask; } catch { }
+            if (File.Exists(descPath)) File.Delete(descPath);
+        }
     }
 }

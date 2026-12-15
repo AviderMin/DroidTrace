@@ -16,20 +16,32 @@ public static class LogcatParser
     {
         if (string.IsNullOrEmpty(line))
             return null;
-        var match = ThreadTime.Match(line);
+
+        Match match;
+        try
+        {
+            match = ThreadTime.Match(line);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // 超长/畸形行导致正则超时：视为不匹配，避免中断实时日志泵
+            return null;
+        }
         if (!match.Success)
             return null;
 
         var g = match.Groups;
         var y = year ?? DateTimeOffset.Now.Year;
         var msText = g["ms"].Value;
-        var ms = int.Parse(msText.Length >= 3 ? msText[..3] : msText.PadRight(3, '0'), CultureInfo.InvariantCulture);
-
-        var mon = int.Parse(g["mon"].Value, CultureInfo.InvariantCulture);
-        var day = int.Parse(g["day"].Value, CultureInfo.InvariantCulture);
-        var hour = int.Parse(g["h"].Value, CultureInfo.InvariantCulture);
-        var minute = int.Parse(g["m"].Value, CultureInfo.InvariantCulture);
-        var second = int.Parse(g["s"].Value, CultureInfo.InvariantCulture);
+        if (!int.TryParse(msText.Length >= 3 ? msText[..3] : msText.PadRight(3, '0'), NumberStyles.Integer, CultureInfo.InvariantCulture, out var ms)
+            || !int.TryParse(g["mon"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var mon)
+            || !int.TryParse(g["day"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var day)
+            || !int.TryParse(g["h"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var hour)
+            || !int.TryParse(g["m"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var minute)
+            || !int.TryParse(g["s"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var second))
+        {
+            return null;
+        }
 
         DateTimeOffset ts;
         try
@@ -45,10 +57,16 @@ public static class LogcatParser
             return null;
         }
 
+        if (!int.TryParse(g["pid"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pid)
+            || !int.TryParse(g["tid"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var tid))
+        {
+            return null;
+        }
+
         return new LogEntry(
             ts,
-            int.Parse(g["pid"].Value, CultureInfo.InvariantCulture),
-            int.Parse(g["tid"].Value, CultureInfo.InvariantCulture),
+            pid,
+            tid,
             g["lvl"].Value,
             g["tag"].Value.Trim(),
             g["msg"].Value,

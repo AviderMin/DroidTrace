@@ -60,7 +60,6 @@ public sealed record CliCaptureDto(
     string DeviceModel,
     string CaptureMode,
     string Preset,
-    bool Redacted,
     int DurationSeconds,
     string ZipPath,
     long ZipSizeBytes,
@@ -150,7 +149,6 @@ public interface IDroidTraceEngine
         string? deviceSelector,
         int durationSeconds,
         CapturePreset preset,
-        bool redact,
         string? outZipPath,
         CancellationToken ct = default);
     Task<CliShellDto> RunShellAsync(string? deviceSelector, string command, CancellationToken ct = default);
@@ -351,7 +349,7 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
             if (!IsValidPng(temp))
                 throw new InvalidOperationException("设备未返回有效的 PNG 截图（可能处于锁屏或受 FLAG_SECURE 保护页面）。");
 
-            File.Move(temp, target, overwrite: true);
+            File.Move(temp, target);
         }
         catch
         {
@@ -386,7 +384,6 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
         string? deviceSelector,
         int durationSeconds,
         CapturePreset preset,
-        bool redact,
         string? outZipPath,
         CancellationToken ct = default)
     {
@@ -424,11 +421,6 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
             var props = ReadProps(Path.Combine(workDir, "dumps", "props.txt"));
             string G(string k, string fallback = "—") => props.TryGetValue(k, out var v) && !string.IsNullOrWhiteSpace(v) ? v : fallback;
             var serialNo = G("ro.serialno", dev.Serial);
-            var redactLiterals = new[] { serialNo, dev.Serial }
-                .Where(x => !string.IsNullOrWhiteSpace(x) && x.Length >= 4)
-                .Distinct()
-                .ToArray();
-            var options = redact ? new RedactionOptions(Literals: redactLiterals) : RedactionOptions.None;
 
             var device = new DeviceSummary(
                 G("ro.product.model", dev.Model ?? "—"),
@@ -466,18 +458,18 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
             {
                 var full = Path.Combine(workDir, f);
                 if (File.Exists(full))
-                    manifestFiles.Add(await ManifestBuilder.DescribeFileAsync(f, full, options, ct).ConfigureAwait(false));
+                    manifestFiles.Add(await ManifestBuilder.DescribeFileAsync(f, full, ct).ConfigureAwait(false));
             }
             var manifest = ManifestBuilder.Build(device, caps.Mode, startedAt, stoppedAt,
                 caps.Enabled, manifestFiles, runner.Results);
             var summaryMd = SummaryBuilder.Build(summary);
 
             var targetZip = string.IsNullOrWhiteSpace(outZipPath)
-                ? Path.Combine(DefaultExportDirectory, $"DroidTrace_{DateTime.Now:yyyyMMdd_HHmmss}.zip")
+                ? Path.Combine(DefaultExportDirectory, $"DroidTrace_{DateTime.Now:yyyyMMdd_HHmmss_fff}.zip")
                 : Path.GetFullPath(outZipPath);
             Directory.CreateDirectory(Path.GetDirectoryName(targetZip)!);
 
-            var zipPath = await new ZipPackager(options).PackageAsync(workDir, targetZip, new Dictionary<string, string>
+            var zipPath = await new ZipPackager().PackageAsync(workDir, targetZip, new Dictionary<string, string>
             {
                 ["summary.md"] = summaryMd,
                 ["manifest.json"] = ManifestBuilder.Serialize(manifest),
@@ -488,20 +480,17 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
                 .Select(r => new CliCaptureJobDto(r.JobId, r.Status.ToString(), r.BytesWritten, r.DurationMs, r.ErrorMessage))
                 .ToArray();
 
-            var summaryForDto = Redactor.Redact(summaryMd, options);
-            var serialForDto = Redactor.Redact(dev.Serial, options);
 
             return new CliCaptureDto(
                 dev.TransportId,
-                serialForDto,
+                dev.Serial,
                 device.Model,
                 caps.Mode.ToString(),
                 preset.ToString(),
-                redact,
                 seconds,
                 zipPath,
                 File.Exists(zipPath) ? new FileInfo(zipPath).Length : 0,
-                summaryForDto,
+                summaryMd,
                 jobs);
         }
         finally

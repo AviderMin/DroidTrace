@@ -81,7 +81,6 @@ public sealed class WorkspaceService : IAsyncDisposable
         _dispatcher = DispatcherQueue.GetForCurrentThread();
         Settings = AppSettings.Load();
         Preset = Settings.DefaultPreset;
-        RedactEnabled = Settings.DefaultRedact;
 
         _workRoot = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DroidTrace");
@@ -109,7 +108,6 @@ public sealed class WorkspaceService : IAsyncDisposable
     public string WorkRoot => _workRoot;
     public AppSettingsData Settings { get; private set; }
     public CapturePreset Preset { get; set; }
-    public bool RedactEnabled { get; set; }
     public long StateVersion => Volatile.Read(ref _stateVersion);
     public long LogVersion => Volatile.Read(ref _logVersion);
     public long PerfVersion => Volatile.Read(ref _perfVersion);
@@ -188,7 +186,6 @@ public sealed class WorkspaceService : IAsyncDisposable
         {
             Settings = saved;
             Preset = saved.DefaultPreset;
-            RedactEnabled = saved.DefaultRedact;
         }
         SetNotice("设置已保存并立即生效。");
     }
@@ -1263,7 +1260,8 @@ public sealed class WorkspaceService : IAsyncDisposable
                 _deviceLogs[tid] = list;
             }
             list.Add(row);
-            if (list.Count > RingCapacity)
+            // 批量裁剪：每超出容量 1/4 才搬移一次，摊还 O(1)，避免每行 O(n) 搬移。
+            if (list.Count > RingCapacity + RingCapacity / 4)
                 list.RemoveRange(0, list.Count - RingCapacity);
 
             _captures.TryGetValue(tid, out active);
@@ -1657,7 +1655,7 @@ public sealed class WorkspaceService : IAsyncDisposable
                                     _devicePerf[tid] = list;
                                 }
                                 list.Add(sample);
-                                if (list.Count > PerfRingCapacity)
+                                if (list.Count > PerfRingCapacity + PerfRingCapacity / 4)
                                     list.RemoveRange(0, list.Count - PerfRingCapacity);
                             }
                             BumpPerf();
@@ -2026,11 +2024,9 @@ public sealed class WorkspaceService : IAsyncDisposable
                 livePerf = _devicePerf.TryGetValue(cap.TransportId, out var perfList)
                     ? perfList.ToArray()
                     : Array.Empty<PerfSample>();
-            var export = await _coordinator.StopAsync(cap, RedactEnabled, exportDir, livePerf, ct).ConfigureAwait(false);
-            // 打包成功后再移除采集条目；失败则保留以便重试
+            var export = await _coordinator.StopAsync(cap, exportDir, livePerf, ct).ConfigureAwait(false);
             lock (_gate)
             {
-                _captures.Remove(tid.Value);
                 _lastExport = export;
             }
             SetNotice($"诊断包已生成：{Path.GetFileName(export.ZipPath)}（{CaptureFormat.Bytes(export.ZipSizeBytes)}）");
@@ -2045,6 +2041,9 @@ public sealed class WorkspaceService : IAsyncDisposable
         {
             lock (_gate)
             {
+                // 采集已停止（协调器已取消并释放 CTS）；无论打包成败都必须移除采集条目，
+                // 否则打包失败会让界面永久卡在“抓取中”。
+                _captures.Remove(tid.Value);
                 _isBusy = false;
                 _busyText = null;
             }

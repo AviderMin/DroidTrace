@@ -8,7 +8,6 @@ namespace DroidTrace.App.WinUI.Services;
 public sealed record AppSettingsData(
     string ThemeMode,
     CapturePreset DefaultPreset,
-    bool DefaultRedact,
     bool AutoProbeRootOnConnect,
     bool AutoScreenshotOnConnect,
     string ExportDirectory)
@@ -21,7 +20,6 @@ public sealed record AppSettingsData(
     public static AppSettingsData CreateDefault() => new(
         ThemeMode: "Default",
         DefaultPreset: CapturePreset.MaxCapability,
-        DefaultRedact: true,
         AutoProbeRootOnConnect: true,
         AutoScreenshotOnConnect: true,
         ExportDirectory: DefaultExportPath);

@@ -17,6 +17,7 @@ public sealed class AdbSyncClient : IAsyncDisposable
     public const uint Mode0755 = 0x81ED; // 0100755
     private const int MaxDataChunk = 64 * 1024;
     private const int MaxNameLength = 4096;
+    private const int MaxFailReasonBytes = 512;
 
     private readonly Stream _stream;
     private readonly object? _owner;
@@ -119,10 +120,8 @@ public sealed class AdbSyncClient : IAsyncDisposable
             }
             else if (id == "FAIL")
             {
-                // FAIL 帧：id + 4 字节消息长度 + 消息体；前 8 字节已读，读掉消息体保持流对齐后再抛。
-                if (length > 0)
-                    await _stream.ReadExactlyAsync(new byte[length], ct).ConfigureAwait(false);
-                throw new AdbException("sync RECV 失败(FAIL)");
+                var reason = await ReadFailReasonAsync(length, ct).ConfigureAwait(false);
+                throw new AdbException(string.IsNullOrEmpty(reason) ? "sync RECV 失败(FAIL)" : $"sync RECV 失败(FAIL): {reason}");
             }
             else
             {
@@ -170,10 +169,8 @@ public sealed class AdbSyncClient : IAsyncDisposable
             }
             else if (id == "FAIL")
             {
-                // FAIL 帧：前 8 字节（id + 消息长度）已读，读掉消息体后再抛，保持流对齐。
-                if (mode > 0)
-                    await _stream.ReadExactlyAsync(new byte[mode], ct).ConfigureAwait(false);
-                throw new AdbException("sync LIST 失败(FAIL)");
+                var reason = await ReadFailReasonAsync(mode, ct).ConfigureAwait(false);
+                throw new AdbException(string.IsNullOrEmpty(reason) ? "sync LIST 失败(FAIL)" : $"sync LIST 失败(FAIL): {reason}");
             }
             else
             {
@@ -181,6 +178,24 @@ public sealed class AdbSyncClient : IAsyncDisposable
             }
         }
         return entries;
+    }
+
+    /// <summary>有界读取 FAIL 帧原因文本（最多 512 字节），既防巨量分配又保留设备端诊断信息。</summary>
+    private async Task<string> ReadFailReasonAsync(int declaredLength, CancellationToken ct)
+    {
+        if (declaredLength <= 0)
+            return string.Empty;
+        var toRead = Math.Min(declaredLength, MaxFailReasonBytes);
+        var buf = new byte[toRead];
+        try
+        {
+            var n = await _stream.ReadAsync(buf.AsMemory(0, toRead), ct).ConfigureAwait(false);
+            return n > 0 ? Encoding.UTF8.GetString(buf, 0, n).Trim('\0', '\r', '\n', ' ') : string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
     }
 
     public async ValueTask DisposeAsync()

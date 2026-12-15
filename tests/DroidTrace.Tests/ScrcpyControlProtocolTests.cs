@@ -108,6 +108,8 @@ public sealed class ScrcpyControlProtocolTests
     {
         Assert.IsTrue(AgentCommandPolicy.EvaluateShellCommand("getprop ro.product.model").Allowed);
         Assert.IsTrue(AgentCommandPolicy.EvaluateShellCommand("dumpsys window | grep mCurrentFocus").Allowed);
+        Assert.IsTrue(AgentCommandPolicy.EvaluateShellCommand("dumpsys surfaceflinger").Allowed);
+        Assert.IsTrue(AgentCommandPolicy.EvaluateShellCommand("cat /proc/meminfo 2>/dev/null").Allowed);
         Assert.IsTrue(AgentCommandPolicy.EvaluateShellCommand("rm -f /data/local/tmp/dt_uidump.xml").Allowed);
 
         Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("rm -rf /").Allowed);
@@ -118,6 +120,31 @@ public sealed class ScrcpyControlProtocolTests
         Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("su -c id").Allowed);
         Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("echo hi; su -c 'rm -rf /'").Allowed);
         Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("   ").Allowed);
+
+        // 此前可绕过的变体（回归保护）
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("rm -rf /*").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("rm -rf /data/").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("rm -rf /sdcard/").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("rm -rf /storage/emulated/0/*").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("rm -rf \"/\"").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("rm -rf '/data'").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("sh -c 'rm -rf /'").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("find /data -delete").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("find /data -exec rm -rf {} +").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("busybox su -c id").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("/system/bin/su -c id").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("sh -c \"su -c id\"").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("echo hi;su -c id").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("true&&su -c id").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("false||su").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("su;id").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("(su -c id)").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("cat evil.img > /dev/block/by-name/boot").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("echo x 1>/dev/block/by-name/boot").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("echo x >\"/dev/block/sda\"").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("dd if=/dev/zero of=\"/dev/block/sda\"").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("make_ext4fs /dev/block/x").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("echo $(id)").Allowed);
 
         Assert.IsTrue(AgentCommandPolicy.IsValidPackageName("com.android.settings"));
         Assert.IsFalse(AgentCommandPolicy.IsValidPackageName("com.foo; rm -rf /"));

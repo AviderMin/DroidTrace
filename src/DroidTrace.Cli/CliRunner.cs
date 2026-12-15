@@ -11,7 +11,7 @@ public abstract record CliCommand
     public sealed record Info(string? Device, bool Json) : CliCommand;
     public sealed record Probe(string? Device, bool Json) : CliCommand;
     public sealed record Screenshot(string? Device, string? OutPath, bool Json) : CliCommand;
-    public sealed record Capture(string? Device, int DurationSeconds, CapturePreset Preset, bool Redact, string? OutZipPath, bool Json) : CliCommand;
+    public sealed record Capture(string? Device, int DurationSeconds, CapturePreset Preset, string? OutZipPath, bool Json) : CliCommand;
     public sealed record Shell(string? Device, string Command, bool Json) : CliCommand;
     public sealed record Perf(string? Device, int Samples, bool Json) : CliCommand;
     public sealed record SelectDevice(string Device, bool Json) : CliCommand;
@@ -104,8 +104,7 @@ public static class CliParser
             _ => throw new ArgumentException($"无效的 --preset 值：{presetStr}（可选 max | crash | system）"),
         };
 
-        var redact = !args.Contains("--no-redact", StringComparer.OrdinalIgnoreCase);
-        return new CliCommand.Capture(device, duration, preset, redact, outZip, json);
+        return new CliCommand.Capture(device, duration, preset, outZip, json);
     }
 
     private static CliCommand.Shell ParseShell(string[] args, bool json)
@@ -360,7 +359,7 @@ DroidTrace CLI & MCP Server — Android 系统级抓包与 AI 控制工具
   droidtrace probe [-d <id>] [--json]              探测 ROOT 权限、可用能力集与采集计划
   droidtrace screenshot [-d <id>] [-o <png>]       截取设备屏幕 PNG 图片
   droidtrace capture [-d <id>] [-t <秒>]           执行诊断抓取并打包 ZIP
-                     [-p max|crash|system]         [--no-redact] [-o <zip>] [--json]
+                     [-p max|crash|system]         [-o <zip>] [--json]
   droidtrace shell [-d <id>] <command> [--json]    在设备上执行 ADB shell 命令
   droidtrace perf [-d <id>] [-n <次数>] [--json]   采样 FPS 帧率与 CPU / GPU / DDR 频率
   droidtrace select-device <id> [--json]           绑定 Agent 目标操控设备并同步桌面投屏
@@ -467,7 +466,7 @@ DroidTrace CLI & MCP Server — Android 系统级抓包与 AI 控制工具
 
                 case CliCommand.Capture c:
                 {
-                    var cap = await engine.CaptureBugreportAsync(c.Device, c.DurationSeconds, c.Preset, c.Redact, c.OutZipPath, ct).ConfigureAwait(false);
+                    var cap = await engine.CaptureBugreportAsync(c.Device, c.DurationSeconds, c.Preset, c.OutZipPath, ct).ConfigureAwait(false);
                     await stdout.WriteLineAsync(c.Json
                         ? JsonSerializer.Serialize(cap, PrettyJson)
                         : $"诊断包已生成：{cap.ZipPath} ({cap.ZipSizeBytes} B, 模式={cap.CaptureMode}, 任务={cap.Jobs.Count})").ConfigureAwait(false);

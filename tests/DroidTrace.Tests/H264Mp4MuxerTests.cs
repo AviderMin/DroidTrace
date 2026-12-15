@@ -60,6 +60,22 @@ public sealed class H264Mp4MuxerTests
         Assert.IsTrue(i > 0);
         var sampleCount = BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(i + 12));
         Assert.AreEqual(2u, sampleCount);
+
+        // stco: [size]['stco'][ver/flags][entry_count][chunk_offset...]
+        var stco = IndexOfAscii(bytes, "stco");
+        Assert.IsTrue(stco > 0, "应含 stco");
+        var ftypSize = BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(0));
+        Assert.AreEqual(ftypSize + 8u, BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(stco + 12)),
+            "首个 chunk 偏移应指向 mdat payload 起点");
+
+        // stts: [size]['stts'][ver/flags][entry_count]([sample_count][sample_delta])...
+        var stts = IndexOfAscii(bytes, "stts");
+        Assert.IsTrue(stts > 0, "应含 stts");
+        Assert.AreEqual(2u, BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(stts + 8)));
+        Assert.AreEqual(1u, BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(stts + 12)));
+        var expectedDelta = (uint)(frames[1].PtsMicros - frames[0].PtsMicros);
+        Assert.AreEqual(expectedDelta, BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(stts + 16)),
+            "stts sample_delta 应等于相邻帧 pts 差值");
     }
 
     [TestMethod]

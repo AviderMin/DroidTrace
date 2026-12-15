@@ -43,7 +43,18 @@ public sealed class AnomalyWatcher
         List<AnomalyHit>? hits = null;
         foreach (var (kind, pattern) in Patterns)
         {
-            if (pattern.IsMatch(line))
+            bool isMatch;
+            try
+            {
+                isMatch = pattern.IsMatch(line);
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                // 单条正则超时视为该模式不命中，继续扫描下一个模式
+                continue;
+            }
+
+            if (isMatch)
             {
                 (hits ??= new List<AnomalyHit>()).Add(new AnomalyHit(kind, line));
                 Interlocked.Increment(ref _totalHits);

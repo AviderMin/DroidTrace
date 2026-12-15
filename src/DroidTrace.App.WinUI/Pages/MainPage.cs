@@ -24,7 +24,6 @@ public sealed class MainPage : Component
         var (frozenLogs, setFrozenLogs) = UseState<IReadOnlyList<LogRow>>(Array.Empty<LogRow>());
         var (frozenPerf, setFrozenPerf) = UseState(PerfSnapshotVm.Empty);
         var (preset, setPreset) = UseState(svc.Preset);
-        var (redact, setRedact) = UseState(svc.RedactEnabled);
         var (mirrorCollapsed, setMirrorCollapsed) = UseState(false);
         var (showWireless, setShowWireless) = UseState(false);
         var (showSettings, setShowSettings) = UseState(false);
@@ -391,9 +390,7 @@ public sealed class MainPage : Component
             CaptureControlBar.Render(
                 snap,
                 preset,
-                redact,
                 p => { svc.Preset = p; setPreset(p); },
-                r => { svc.RedactEnabled = r; setRedact(r); },
                 ToggleCapture,
                 Marker,
                 JumpToErrors)
@@ -429,7 +426,6 @@ public sealed class MainPage : Component
                         {
                             setShowSettings(false);
                             setPreset(svc.Preset);
-                            setRedact(svc.RedactEnabled);
                             setSnap(svc.Snapshot());
                         },
                         setThemeMode)),

@@ -94,36 +94,23 @@ public sealed class AgentBridgeClient
 
         var url = $"http://127.0.0.1:{desc.Port}/screen" + BuildDeviceQuery(device);
         using var req = CreateRequest(HttpMethod.Get, url, desc.Token);
-        HttpResponseMessage resp;
-        try
+        using var resp = await SendBridgeAsync(req, "/screen", ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
         {
-            resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
-        }
-        catch
-        {
-            return null;
+            var errBody = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            ThrowForBridgeError(resp.StatusCode, errBody, "/screen");
         }
 
-        using (resp)
-        {
-            if (resp.StatusCode is HttpStatusCode.Locked or HttpStatusCode.Forbidden)
-            {
-                var errBody = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                throw new InvalidOperationException(TryReadErrorMessage(errBody) ?? "桌面端安全策略拒绝了该请求。");
-            }
-            if (!resp.IsSuccessStatusCode)
-                return null;
-            var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
-            if (bytes.Length < 8)
-                return null;
+        var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        if (bytes.Length < 8)
+            throw new InvalidOperationException("桌面端 Bridge /screen 未返回有效 PNG 画面，未降级执行。");
 
-            var w = TryGetHeaderInt(resp, "X-Screen-Width");
-            var h = TryGetHeaderInt(resp, "X-Screen-Height");
-            var tid = TryGetHeaderInt(resp, "X-Transport-Id");
-            var serial = resp.Headers.TryGetValues("X-Device-Serial", out var sv) ? sv.FirstOrDefault() ?? "" : "";
-            var src = resp.Headers.TryGetValues("X-Source", out var vals) ? vals.FirstOrDefault() ?? "bridge" : "bridge";
-            return new BridgeScreenFrame(bytes, w, h, tid, serial, src);
-        }
+        var w = TryGetHeaderInt(resp, "X-Screen-Width");
+        var h = TryGetHeaderInt(resp, "X-Screen-Height");
+        var tid = TryGetHeaderInt(resp, "X-Transport-Id");
+        var serial = resp.Headers.TryGetValues("X-Device-Serial", out var sv) ? sv.FirstOrDefault() ?? "" : "";
+        var src = resp.Headers.TryGetValues("X-Source", out var vals) ? vals.FirstOrDefault() ?? "bridge" : "bridge";
+        return new BridgeScreenFrame(bytes, w, h, tid, serial, src);
     }
 
     public async Task<JsonElement?> TryGetUiTreeAsync(string? device, CancellationToken ct)
@@ -134,25 +121,13 @@ public sealed class AgentBridgeClient
 
         var url = $"http://127.0.0.1:{desc.Port}/ui-tree" + BuildDeviceQuery(device);
         using var req = CreateRequest(HttpMethod.Get, url, desc.Token);
-        HttpResponseMessage resp;
-        try
-        {
-            resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
-        }
-        catch
-        {
-            return null;
-        }
+        using var resp = await SendBridgeAsync(req, "/ui-tree", ct).ConfigureAwait(false);
+        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+            ThrowForBridgeError(resp.StatusCode, body, "/ui-tree");
 
-        using (resp)
-        {
-            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            ThrowIfPolicyDenied(resp.StatusCode, body);
-            if (!resp.IsSuccessStatusCode)
-                return null;
-            using var doc = JsonDocument.Parse(body);
-            return doc.RootElement.Clone();
-        }
+        using var doc = JsonDocument.Parse(body);
+        return doc.RootElement.Clone();
     }
 
     public async Task<JsonElement?> TrySelectDeviceAsync(string device, CancellationToken ct)
@@ -163,27 +138,13 @@ public sealed class AgentBridgeClient
 
         var url = $"http://127.0.0.1:{desc.Port}/select-device";
         using var req = CreateJsonPost(url, desc.Token, new { device });
-        HttpResponseMessage resp;
-        try
-        {
-            resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
-        }
-        catch
-        {
-            return null;
-        }
+        using var resp = await SendBridgeAsync(req, "/select-device", ct).ConfigureAwait(false);
+        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+            ThrowForBridgeError(resp.StatusCode, body, "/select-device", "无效的设备标识。");
 
-        using (resp)
-        {
-            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            ThrowIfPolicyDenied(resp.StatusCode, body);
-            if (resp.StatusCode == HttpStatusCode.BadRequest)
-                throw new ArgumentException(TryReadErrorMessage(body) ?? "无效的设备标识。");
-            if (!resp.IsSuccessStatusCode)
-                return null;
-            using var doc = JsonDocument.Parse(body);
-            return doc.RootElement.Clone();
-        }
+        using var doc = JsonDocument.Parse(body);
+        return doc.RootElement.Clone();
     }
 
     public async Task<BridgeActionResult?> TryExecuteActionAsync(object payload, CancellationToken ct)
@@ -194,60 +155,58 @@ public sealed class AgentBridgeClient
 
         var url = $"http://127.0.0.1:{desc.Port}/action";
         using var req = CreateJsonPost(url, desc.Token, payload);
+        using var resp = await SendBridgeAsync(req, "/action", ct).ConfigureAwait(false);
+        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+            ThrowForBridgeError(resp.StatusCode, body, "/action", "操作参数错误。");
 
-        HttpResponseMessage resp;
-        try
-        {
-            resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
-        }
-        catch
-        {
-            return null;
-        }
-
-        using (resp)
-        {
-            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            ThrowIfPolicyDenied(resp.StatusCode, body);
-            if (resp.StatusCode == HttpStatusCode.BadRequest)
-                throw new ArgumentException(TryReadErrorMessage(body) ?? "操作参数错误。");
-            if (!resp.IsSuccessStatusCode)
-                return null;
-
-            return JsonSerializer.Deserialize<BridgeActionResult>(body, JsonOpts);
-        }
+        return JsonSerializer.Deserialize<BridgeActionResult>(body, JsonOpts);
     }
 
     public async Task<BridgeShellResult?> TryExecuteShellAsync(string? device, string command, int? timeoutSeconds, CancellationToken ct)
     {
         var desc = TryLoadLiveDescriptor();
         if (desc is null)
-            return null;
+            return null; // 桌面端未运行：合法回落直连 adb
 
         var url = $"http://127.0.0.1:{desc.Port}/shell";
         using var req = CreateJsonPost(url, desc.Token, new { device, command, timeoutSeconds });
+        using var resp = await SendBridgeAsync(req, "/shell", ct).ConfigureAwait(false);
+        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+            ThrowForBridgeError(resp.StatusCode, body, "/shell", "ADB Shell 参数错误。");
 
-        HttpResponseMessage resp;
+        return JsonSerializer.Deserialize<BridgeShellResult>(body, JsonOpts);
+    }
+
+    private static async Task<HttpResponseMessage> SendBridgeAsync(HttpRequestMessage req, string endpoint, CancellationToken ct)
+    {
         try
         {
-            resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
+            return await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
         }
-        catch
+        catch (OperationCanceledException)
         {
-            return null;
+            throw; // 取消/超时向上传播，绝不静默降级
         }
-
-        using (resp)
+        catch (Exception ex)
         {
-            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            ThrowIfPolicyDenied(resp.StatusCode, body);
-            if (resp.StatusCode == HttpStatusCode.BadRequest)
-                throw new ArgumentException(TryReadErrorMessage(body) ?? "ADB Shell 参数错误。");
-            if (!resp.IsSuccessStatusCode)
-                return null;
-
-            return JsonSerializer.Deserialize<BridgeShellResult>(body, JsonOpts);
+            // 桌面端在线但请求失败：必须抛出，避免绕过 GUI 的安全开关、目标机锁定与审计。
+            throw new InvalidOperationException($"桌面端 Bridge {endpoint} 请求失败，未降级执行。", ex);
         }
+    }
+
+    private static void ThrowForBridgeError(HttpStatusCode statusCode, string body, string endpoint, string? badRequestFallback = null)
+    {
+        ThrowIfPolicyDenied(statusCode, body);
+        if (statusCode == HttpStatusCode.BadRequest)
+            throw new ArgumentException(TryReadErrorMessage(body) ?? badRequestFallback ?? "请求参数错误。");
+
+        var msg = TryReadErrorMessage(body);
+        throw new InvalidOperationException(
+            string.IsNullOrWhiteSpace(msg)
+                ? $"桌面端 Bridge {endpoint} 返回 {(int)statusCode}，未降级执行。"
+                : msg);
     }
 
     private static void ThrowIfPolicyDenied(HttpStatusCode statusCode, string body)

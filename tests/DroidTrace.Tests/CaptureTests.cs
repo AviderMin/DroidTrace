@@ -40,6 +40,18 @@ public sealed class CaptureTests
         => Assert.IsNull(LogcatParser.ParseThreadTime("--------- beginning of main"));
 
     [TestMethod]
+    public void MalformedLongLine_DoesNotThrow()
+    {
+        var longLine = new string('a', 2 * 1024 * 1024);
+        Assert.IsNull(LogcatParser.ParseThreadTime(longLine));
+        Assert.AreEqual(0, new AnomalyWatcher().Scan(longLine).Count);
+
+        // 结构匹配但 pid 溢出 int 的行应被 TryParse 拦下，返回 null 而非抛异常
+        var overflowPid = "12-14 21:03:11.123  " + new string('9', 20) + "  5678 E Tag: msg";
+        Assert.IsNull(LogcatParser.ParseThreadTime(overflowPid));
+    }
+
+    [TestMethod]
     public void AnomalyWatcher_DetectsAndCounts()
     {
         var watcher = new AnomalyWatcher();

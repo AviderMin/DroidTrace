@@ -87,6 +87,7 @@ public sealed class DeviceSessionManager : IAsyncDisposable
     private readonly string _workRoot;
     private readonly Dictionary<int, DeviceSessionContext> _sessions = new();
     private readonly object _gate = new();
+    private readonly SemaphoreSlim _applyGate = new(1, 1);
     private bool _disposed;
 
     public event Action<DeviceSessionContext>? DeviceOnline;
@@ -138,58 +139,66 @@ public sealed class DeviceSessionManager : IAsyncDisposable
     /// <summary>对一帧设备快照做差分：新增上线、下线清理。测试可直接调用。</summary>
     public async Task ApplySnapshotAsync(IReadOnlyList<AdbDevice> snapshot, CancellationToken ct = default)
     {
-        if (_disposed)
-            return;
-
-        var online = snapshot.Where(d => d.State == AdbDeviceState.Device).ToList();
-        var onlineIds = online.Select(d => d.TransportId).ToHashSet();
-
-        // 1) 下线：仅移除并清理消失的 transport_id
-        var removed = new List<DeviceSessionContext>();
-        lock (_gate)
+        await _applyGate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            foreach (var id in _sessions.Keys.ToArray())
-            {
-                if (!onlineIds.Contains(id))
-                {
-                    removed.Add(_sessions[id]);
-                    _sessions.Remove(id);
-                }
-            }
-        }
-        foreach (var ctx in removed)
-        {
-            await ctx.DisposeAsync().ConfigureAwait(false);
-            DeviceOffline?.Invoke(ctx);
-        }
+            if (Volatile.Read(ref _disposed))
+                return;
 
-        // 2) 上线：新增的 transport_id 建立独立上下文
-        foreach (var device in online)
-        {
-            bool exists;
-            lock (_gate) exists = _sessions.ContainsKey(device.TransportId);
-            if (exists)
-                continue;
+            var online = snapshot.Where(d => d.State == AdbDeviceState.Device).ToList();
+            var onlineIds = online.Select(d => d.TransportId).ToHashSet();
 
-            var info = await _probe(device, ct).ConfigureAwait(false)
-                       ?? new DeviceInfo(device.Serial, device.Model, null);
-            var workDir = Path.Combine(_workRoot, $"transport_{device.TransportId}");
-            Directory.CreateDirectory(workDir);
-            var ctx = new DeviceSessionContext(device, info, workDir);
-
-            var added = false;
+            // 1) 下线：仅移除并清理消失的 transport_id
+            var removed = new List<DeviceSessionContext>();
             lock (_gate)
             {
-                if (!_sessions.ContainsKey(device.TransportId))
+                foreach (var id in _sessions.Keys.ToArray())
                 {
-                    _sessions[device.TransportId] = ctx;
-                    added = true;
+                    if (!onlineIds.Contains(id))
+                    {
+                        removed.Add(_sessions[id]);
+                        _sessions.Remove(id);
+                    }
                 }
             }
-            if (added)
-                DeviceOnline?.Invoke(ctx);
-            else
+            foreach (var ctx in removed)
+            {
                 await ctx.DisposeAsync().ConfigureAwait(false);
+                DeviceOffline?.Invoke(ctx);
+            }
+
+            // 2) 上线：新增的 transport_id 建立独立上下文
+            foreach (var device in online)
+            {
+                bool exists;
+                lock (_gate) exists = _sessions.ContainsKey(device.TransportId);
+                if (exists)
+                    continue;
+
+                var info = await _probe(device, ct).ConfigureAwait(false)
+                           ?? new DeviceInfo(device.Serial, device.Model, null);
+                var workDir = Path.Combine(_workRoot, $"transport_{device.TransportId}");
+                Directory.CreateDirectory(workDir);
+                var ctx = new DeviceSessionContext(device, info, workDir);
+
+                var added = false;
+                lock (_gate)
+                {
+                    if (!Volatile.Read(ref _disposed) && !_sessions.ContainsKey(device.TransportId))
+                    {
+                        _sessions[device.TransportId] = ctx;
+                        added = true;
+                    }
+                }
+                if (added)
+                    DeviceOnline?.Invoke(ctx);
+                else
+                    await ctx.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _applyGate.Release();
         }
     }
 
@@ -221,7 +230,7 @@ public sealed class DeviceSessionManager : IAsyncDisposable
     /// <summary>常驻监听：断线自动重连。</summary>
     public async Task RunAsync(CancellationToken ct = default)
     {
-        while (!ct.IsCancellationRequested && !_disposed)
+        while (!ct.IsCancellationRequested && !Volatile.Read(ref _disposed))
         {
             try
             {
@@ -246,9 +255,9 @@ public sealed class DeviceSessionManager : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Volatile.Read(ref _disposed))
             return;
-        _disposed = true;
+        Volatile.Write(ref _disposed, true);
 
         DeviceSessionContext[] all;
         lock (_gate)

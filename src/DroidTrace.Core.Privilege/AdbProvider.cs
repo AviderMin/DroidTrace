@@ -43,7 +43,7 @@ public sealed class AdbProvider : ICaptureProvider
             jobs.Add(new CaptureJob("props", CaptureKind.Props, "dumps/props.txt",
                 new ExecOutCommand("getprop")));
             jobs.Add(new CaptureJob("dumpsys_summary", CaptureKind.DumpsysSummary, "dumps/dumpsys_summary.txt",
-                new ShellCommand("dumpsys meminfo; dumpsys gfxinfo; dumpsys battery; dumpsys activity; dumpsys package d")));
+                new ExecOutCommand("sh -c 'dumpsys meminfo; dumpsys gfxinfo; dumpsys battery; dumpsys activity; dumpsys package d'")));
         }
 
         if (capabilities.Has(Capability.Dropbox))
@@ -52,7 +52,7 @@ public sealed class AdbProvider : ICaptureProvider
 
         if (capabilities.Has(Capability.Bugreport))
             jobs.Add(new CaptureJob("bugreport", CaptureKind.Bugreport, "dumps/bugreport.txt",
-                new ShellCommand("bugreport")));
+                new ExecOutCommand("bugreport")));
 
         if (capabilities.Has(Capability.LogcatRadio))
             jobs.Add(new CaptureJob("logcat_radio", CaptureKind.Other, "logs/logcat_radio.txt",

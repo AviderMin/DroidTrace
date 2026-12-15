@@ -8,7 +8,7 @@
 | 权限 | `Core.Privilege` | 统一抓取抽象、两模式能力矩阵与探测、采集计划 | `ICaptureProvider`、`CapabilityMatrix`、`CapabilityProbe`、`AdbProvider`/`AdbSuProvider`、`CapturePlan`/`CaptureJob` |
 | 采集 | `Core.Capture` | 多路并发采集、环形缓冲、异常监听、时钟对齐、打点 | `ChannelFileWriter`、`CaptureRunner`、`RingBuffer<T>`、`LogcatParser`、`AnomalyWatcher`、`ClockAlignment`、`TimelineMarkerManager` |
 | 投屏 | `Core.Scrcpy` | scrcpy-server 生命周期、启动参数、输入模型 | `ScrcpyServerManager`、`ScrcpyOptions`、`ScrcpyArgs`、`ScrcpyInput` |
-| 归档 | `Core.Packager` | 流式脱敏、报告/元数据、ZIP | `Redactor`、`SummaryBuilder`、`ManifestBuilder`、`ZipPackager` |
+| 归档 | `Core.Packager` | 报告/元数据、ZIP | `SummaryBuilder`、`ManifestBuilder`、`ZipPackager` |
 | 界面 | `App.WinUI` | WinUI 3 + Reactor MVU 壳 | `App`、`ShellState`、`ShellMessage` |
 
 依赖方向：`App.WinUI → (全部 Core)`；`Core.Packager → Capture/Privilege/Adb`；`Core.Capture → Privilege/Adb`；`Core.Privilege → Adb`；`Core.Scrcpy → Adb`。核心库均为 `net10.0`，与 UI 的 `net10.0-windows` 解耦，便于单测。
@@ -42,7 +42,7 @@ CaptureRunner.RunAsync
         ├─ AdbClient.ExecOutAsync(exec-out) ─┐
         └─ AdbClient.ShellAsync(shell)       ┴─► StreamSink ─► ChannelFileWriter ─► 本地文件(SSD 顺序写)
         │
-Core.Packager: Redactor(脱敏) + SummaryBuilder(summary.md) + ManifestBuilder(manifest.json) ─► ZipPackager
+Core.Packager: SummaryBuilder(summary.md) + ManifestBuilder(manifest.json) ─► ZipPackager
 ```
 
 - **零阻塞/内存红线**：`ChannelFileWriter` 使用有界 `Channel<byte[]>`（容量满施加背压而非丢数据），单一后台消费者顺序落盘；原始字节从不整体驻留内存。

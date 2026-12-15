@@ -7,7 +7,8 @@ public sealed record AgentCommandDecision(bool Allowed, string? Reason, string R
 
 /// <summary>
 /// AI Agent 执行 ADB Shell 命令与包操作的安全护栏（桌面端 Bridge 与无头 CLI/MCP 强制共用）。
-/// 允许常规诊断、日志、UI、应用启停与调试命令；硬拦截破坏分区、递归删根/用户数据、刷机重启、卸载系统关键包及未授权 su 提权。
+/// 采用强化的破坏性命令检测：拦截递归删根/用户存储、裸写块设备/向 /dev 重定向、分区格式化/刷机、
+/// 重启至 bootloader/edl、卸载核心系统包、命令替换（反引号/$( )）与未授权 su 提权。
 /// </summary>
 public static partial class AgentCommandPolicy
 {
@@ -20,60 +21,105 @@ public static partial class AgentCommandPolicy
     [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+/\.?[A-Za-z0-9_.$]+$", RegexOptions.CultureInvariant)]
     private static partial Regex ComponentNameRegex();
 
+    // dd 写入 /dev/ 设备节点
     [GeneratedRegex(@"\bdd\b[^\n;&|]*\bof\s*=\s*/dev/", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DangerousDdRegex();
 
-    [GeneratedRegex(@"\b(mkfs(\.[a-z0-9]+)?|mke2fs|wipefs|flash_image|fastboot|format\s+/)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // 分区格式化 / 刷写工具
+    [GeneratedRegex(@"\b(mkfs(\.[a-z0-9]+)?|mke2fs|make_ext4fs|wipefs|flash_image|fastboot|tune2fs|format\s+/)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DangerousFormatRegex();
 
-    [GeneratedRegex(@"\brm\b[^\n;&|]*\s-[a-zA-Z]*r[a-zA-Z]*\b[^\n;&|]*\s+(/(\s|$|[;&|])|/system\b|/vendor\b|/product\b|/odm\b|/data(\s|$|[;&|]|/data\b|/system\b|/app\b|/user\b)|/sdcard(\s|$|[;&|])|/storage(\s|$|[;&|]))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // 重定向（> / >>，含显式 fd 如 1>/2>）写入 /dev 块设备节点（放行 /dev/null 等）
+    [GeneratedRegex(@">{1,2}\s*/dev/(?:block|by-name|by-path|mapper|disk|sd[a-z]|mmcblk|loop|ubi)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex DangerousRedirectRegex();
+
+    // find ... -delete 或 find ... -exec/-execdir ... rm（无需直接 rm / 即可批量删除）
+    [GeneratedRegex(@"\bfind\b[^\n;&|]*(?:-delete\b|-exec(?:dir)?\b[^\n;&|]*\brm\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex DangerousFindDeleteRegex();
+
+    // 递归删除根/系统分区/用户主存储（含尾斜杠、//、/./ 与通配符，兼容 -r/-R/--recursive）
+    [GeneratedRegex(@"\brm\b[^\n;&|]*\s-[a-zA-Z-]*r[a-zA-Z-]*\b[^\n;&|]*\s+/(?:\s|$|[;&|*/.]|system|vendor|product|odm|data|sdcard|storage|mnt)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DangerousRmRegex();
 
+    // 重启至 bootloader/recovery/fastboot/edl
     [GeneratedRegex(@"\breboot\b[^\n;&|]*\b(bootloader|recovery|fastboot|edl|download)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DangerousRebootRegex();
 
-    [GeneratedRegex(@"\b(pm\s+(uninstall|clear|disable-user|disable)|cmd\s+package\s+uninstall)\b[^\n;&|]*\b(android|com\.android\.systemui|com\.android\.settings|com\.android\.phone|com\.android\.providers\.settings|com\.android\.shell)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // 卸载/停用/清除核心系统包
+    [GeneratedRegex(@"\b(pm\s+(uninstall|clear|disable-user|disable)|cmd\s+package\s+(uninstall|clear|disable-user|disable))\b[^\n;&|]*\b(android|com\.android\.systemui|com\.android\.settings|com\.android\.phone|com\.android\.providers\.settings|com\.android\.shell)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DangerousSystemPkgRegex();
 
-    [GeneratedRegex(@"(^|[;&|`(]\s*)su(\s|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex RootEscalationRegex();
-
+    // 恢复出厂 / wipe
     [GeneratedRegex(@"\b(factory_reset|master_clear|recovery\s+--wipe|setprop\s+sys\.powerctl\s+reboot)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DangerousResetRegex();
+
+    // 对规范化后的命令判定 su 提权（已把 / 与引号替换成空格）
+    [GeneratedRegex(@"(?:^|\s)su(?:\s|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex RootEscalationRegex();
 
     public static AgentCommandDecision EvaluateShellCommand(string? command, bool allowRootEscalation = false)
     {
         if (string.IsNullOrWhiteSpace(command))
-            return new AgentCommandDecision(false, "ADB shell 命令不能为空。", "blocked");
+            return Block("ADB shell 命令不能为空。");
 
         if (command.Length > MaxCommandLength)
-            return new AgentCommandDecision(false, $"命令长度超过安全上限（{MaxCommandLength} 字符）。", "blocked");
+            return Block($"命令长度超过安全上限（{MaxCommandLength} 字符）。");
 
-        if (command.IndexOf('\0') >= 0)
-            return new AgentCommandDecision(false, "命令包含非法空字节。", "blocked");
+        if (command.IndexOf('\0') >= 0 || command.IndexOf('\n') >= 0 || command.IndexOf('\r') >= 0)
+            return Block("命令包含非法控制字符。");
 
-        if (DangerousDdRegex().IsMatch(command))
-            return new AgentCommandDecision(false, "安全策略拦截：禁止使用 dd 写入 /dev/ 设备节点。", "blocked");
+        // 命令替换/子命令是黑名单绕过的主要手法，直接拒绝。
+        if (command.Contains('`') || command.Contains("$(", StringComparison.Ordinal))
+            return Block("安全策略拦截：禁止命令替换或子命令（反引号 / $()）。");
 
-        if (DangerousFormatRegex().IsMatch(command))
-            return new AgentCommandDecision(false, "安全策略拦截：禁止执行分区格式化或刷写类命令。", "blocked");
+        // 统一剥离引号再检测，防止用 rm -rf "/"、dd of="/dev/..."、sh -c 'rm -rf /' 等引号手法绕过。
+        var unquoted = command.Replace("\"", "").Replace("'", "");
 
-        if (DangerousRmRegex().IsMatch(command))
-            return new AgentCommandDecision(false, "安全策略拦截：禁止对根目录、系统分区或用户主存储执行递归删除。", "blocked");
+        if (DangerousDdRegex().IsMatch(unquoted))
+            return Block("安全策略拦截：禁止使用 dd 写入 /dev/ 设备节点。");
 
-        if (DangerousRebootRegex().IsMatch(command))
-            return new AgentCommandDecision(false, "安全策略拦截：禁止将设备重启至 bootloader / recovery / fastboot / edl 模式。", "blocked");
+        if (DangerousFormatRegex().IsMatch(unquoted))
+            return Block("安全策略拦截：禁止执行分区格式化或刷写类命令。");
 
-        if (DangerousResetRegex().IsMatch(command))
-            return new AgentCommandDecision(false, "安全策略拦截：禁止触发恢复出厂设置或 wipe 操作。", "blocked");
+        if (DangerousRedirectRegex().IsMatch(unquoted))
+            return Block("安全策略拦截：禁止向 /dev/ 设备节点重定向写入。");
 
-        if (DangerousSystemPkgRegex().IsMatch(command))
-            return new AgentCommandDecision(false, "安全策略拦截：禁止卸载、停用或清除核心系统组件。", "blocked");
+        if (DangerousFindDeleteRegex().IsMatch(unquoted))
+            return Block("安全策略拦截：禁止使用 find 批量删除（-delete / -exec rm）。");
 
-        if (!allowRootEscalation && RootEscalationRegex().IsMatch(command))
-            return new AgentCommandDecision(false, "安全策略拦截：默认禁止 Agent 通过 run_adb_shell 调用 su 提权，请使用标准 ADB 命令或专用诊断工具。", "blocked");
+        if (DangerousRmRegex().IsMatch(unquoted))
+            return Block("安全策略拦截：禁止对根目录、系统分区或用户主存储执行递归删除。");
+
+        if (DangerousRebootRegex().IsMatch(unquoted))
+            return Block("安全策略拦截：禁止将设备重启至 bootloader / recovery / fastboot / edl 模式。");
+
+        if (DangerousResetRegex().IsMatch(unquoted))
+            return Block("安全策略拦截：禁止触发恢复出厂设置或 wipe 操作。");
+
+        if (DangerousSystemPkgRegex().IsMatch(unquoted))
+            return Block("安全策略拦截：禁止卸载、停用或清除核心系统组件。");
+
+        if (!allowRootEscalation && HasRootEscalation(command))
+            return Block("安全策略拦截：默认禁止 Agent 通过 run_adb_shell 调用 su 提权，请使用标准 ADB 命令或专用诊断工具。");
 
         return new AgentCommandDecision(true, null, "safe");
+    }
+
+    private static AgentCommandDecision Block(string reason) => new(false, reason, "blocked");
+
+    // 规范化后判定 su（覆盖 busybox su、/system/bin/su、"su -c"、echo;su、true&&su、(su) 等写法）
+    private static bool HasRootEscalation(string command)
+    {
+        var normalized = command
+            .Replace('/', ' ')
+            .Replace('"', ' ')
+            .Replace('\'', ' ')
+            .Replace(';', ' ')
+            .Replace('&', ' ')
+            .Replace('|', ' ')
+            .Replace('(', ' ')
+            .Replace(')', ' ');
+        return RootEscalationRegex().IsMatch(normalized);
     }
 
     public static bool IsValidPackageName(string? packageName)

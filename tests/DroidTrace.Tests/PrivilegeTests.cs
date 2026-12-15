@@ -15,6 +15,7 @@ public sealed class PrivilegeTests
         Assert.IsTrue(caps.Has(Capability.SelinuxAvc));
         Assert.IsFalse(caps.Has(Capability.KernelLog));
         Assert.IsFalse(caps.Has(Capability.Tombstones));
+        Assert.AreEqual(8, caps.Enabled.Count);
     }
 
     [TestMethod]
@@ -24,11 +25,9 @@ public sealed class PrivilegeTests
         Assert.IsTrue(caps.Has(Capability.KernelLog));
         Assert.IsTrue(caps.Has(Capability.Tombstones));
         Assert.IsTrue(caps.Has(Capability.AnrTraces));
-        Assert.IsTrue(caps.Has(Capability.SurfaceFlingerTiming));
-        // Root 模式仍应有的结构化能力（原先由 Shizuku 路径覆盖，现统一走 ADB+su）
-        Assert.IsTrue(caps.Has(Capability.PackageSignatures));
-        Assert.IsTrue(caps.Has(Capability.UsageStats));
-        Assert.IsTrue(caps.Has(Capability.DropboxStructured));
+        Assert.IsTrue(caps.Has(Capability.RestartLog));
+        Assert.IsTrue(caps.Has(Capability.Bugreport));
+        Assert.AreEqual(12, caps.Enabled.Count);
     }
 
     [TestMethod]

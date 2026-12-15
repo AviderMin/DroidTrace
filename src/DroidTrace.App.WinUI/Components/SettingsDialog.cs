@@ -49,7 +49,6 @@ public sealed class SettingsDialog : Component<SettingsDialogProps>
 
         var (themeIdx, setThemeIdx) = UseState(ThemeToIndex(initial.ThemeMode));
         var (presetIdx, setPresetIdx) = UseState(PresetToIndex(initial.DefaultPreset));
-        var (defaultRedact, setDefaultRedact) = UseState(initial.DefaultRedact);
         var (autoRoot, setAutoRoot) = UseState(initial.AutoProbeRootOnConnect);
         var (autoShot, setAutoShot) = UseState(initial.AutoScreenshotOnConnect);
         var (exportDir, setExportDir) = UseState(initial.ExportDirectory);
@@ -70,7 +69,6 @@ public sealed class SettingsDialog : Component<SettingsDialogProps>
                 var next = new AppSettingsData(
                     ThemeMode: mode,
                     DefaultPreset: IndexToPreset(presetIdx),
-                    DefaultRedact: defaultRedact,
                     AutoProbeRootOnConnect: autoRoot,
                     AutoScreenshotOnConnect: autoShot,
                     ExportDirectory: exportDir);
@@ -91,7 +89,6 @@ public sealed class SettingsDialog : Component<SettingsDialogProps>
                 var next = new AppSettingsData(
                     ThemeMode: mode,
                     DefaultPreset: IndexToPreset(presetIdx),
-                    DefaultRedact: defaultRedact,
                     AutoProbeRootOnConnect: autoRoot,
                     AutoScreenshotOnConnect: autoShot,
                     ExportDirectory: exportDir);
@@ -196,18 +193,6 @@ public sealed class SettingsDialog : Component<SettingsDialogProps>
                             cb.Padding = new Thickness(12, 4, 0, 4);
                         })
                         .AutomationName("选择默认抓取范围预设")
-                        .Grid(column: 1))
-                    .Set(g => g.ColumnSpacing = 12),
-                Grid(
-                    columns: [GridSize.Star(), GridSize.Auto],
-                    rows: [GridSize.Auto],
-                    VStack(2,
-                        Body("默认启用隐私脱敏"),
-                        Caption("导出 ZIP 时自动替换序列号、手机号、公网 IP 与 Token").Foreground(Theme.SecondaryText))
-                        .VAlign(VerticalAlignment.Center)
-                        .Grid(column: 0),
-                    ToggleSwitch(defaultRedact, setDefaultRedact, "开启", "关闭")
-                        .VAlign(VerticalAlignment.Center)
                         .Grid(column: 1))
                     .Set(g => g.ColumnSpacing = 12),
                 Grid(

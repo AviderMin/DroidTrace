@@ -87,7 +87,6 @@ public sealed class McpServer
                 ["device"] = StrProp("可选：transport_id 或设备序列号。"),
                 ["durationSeconds"] = IntProp("抓取持续秒数（1~600，默认 10 秒）。", 10),
                 ["preset"] = StrProp("采集预设：max（全量，默认）、crash（应用闪退精简）、system（内核/底层排查）。"),
-                ["redact"] = BoolProp("是否自动脱敏序列号、手机号、公网 IP 与 Token（默认 true）。", true),
                 ["outZipPath"] = StrProp("可选：输出 ZIP 文件路径。"),
             })),
         new(
@@ -436,7 +435,6 @@ public sealed class McpServer
                     GetStr(args, "device"),
                     GetInt(args, "durationSeconds", 10),
                     ParsePreset(GetStr(args, "preset")),
-                    GetBool(args, "redact", true),
                     GetStr(args, "outZipPath"),
                     ct).ConfigureAwait(false),
                 "run_adb_shell" => await _engine.RunShellAsync(

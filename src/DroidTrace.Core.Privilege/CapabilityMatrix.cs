@@ -14,7 +14,6 @@ public static class CapabilityMatrix
         Capability.SystemSnapshot,
         Capability.Dropbox,      // 经 dumpsys dropbox / bugreport 间接提取
         Capability.Bugreport,
-        Capability.ScreenRecord, // 降级为分段 screenrecord
         Capability.PerfTelemetry,
     };
 
@@ -26,18 +25,11 @@ public static class CapabilityMatrix
         Capability.KernelLog,
         Capability.RestartLog,
         Capability.Dropbox,
-        Capability.DropboxStructured,
         Capability.Bugreport,
         Capability.Tombstones,
         Capability.AnrTraces,
         Capability.SelinuxAvc,
         Capability.SystemSnapshot,
-        Capability.PackageSignatures,
-        Capability.UsageStats,
-        Capability.ScreenRecord,
-        Capability.MediaProjection,
-        Capability.SurfaceFlingerTiming,
-        Capability.TouchOverlay,
         Capability.PerfTelemetry,
     };
 

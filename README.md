@@ -2,7 +2,7 @@
 
 面向 Windows 的高性能 Android 系统级诊断、实时硬解投屏与 AI Agent 控制工作台。
 
-基于 **.NET 10 + WinUI 3 + Direct3D 11 / Media Foundation** 构建：开箱内置官方 ADB 工具、`scrcpy-server 5.1` 与 Google USB 驱动；设备连上即自动开启实时 Logcat、性能监控（FPS / CPU / GPU / DDR）与低延迟镜像投屏，同时提供标准 **CLI & MCP (`stdio`)** 服务端，让 AI Agent 能够实时观屏、读取 UI 控件树、毫秒级操控手机并一键导出脱敏诊断包。
+基于 **.NET 10 + WinUI 3 + Direct3D 11 / Media Foundation** 构建：开箱内置官方 ADB 工具、`scrcpy-server 5.1` 与 Google USB 驱动；设备连上即自动开启实时 Logcat、性能监控（FPS / CPU / GPU / DDR）与低延迟镜像投屏，同时提供标准 **CLI & MCP (`stdio`)** 服务端，让 AI Agent 能够实时观屏、读取 UI 控件树、毫秒级操控手机并一键导出诊断包。
 
 ---
 
@@ -22,7 +22,7 @@
 - **实时 Logcat 与虚拟化检索**：连接即持续读取，基于固定行高虚拟化列表实现级别筛选、关键词过滤与暂停冻结，高流量下不卡顿。
 - **FPS 与硬件频率监控**：实时采集并绘制帧率（FPS）、CPU 各集群频率、GPU 频率与 DDR 频率/带宽曲线，抓取结束自动汇总统计写入报告。
 - **双模式权限最大化采集**：自动尝试 `su` 探测 ROOT 状态，在设备卡片直观显示授权状态与 Magisk / KernelSU 授权指引；支持 **ADB** 与 **ROOT (`uid=0`)** 两套最大化采集计划（Logcat 全缓冲区、内核 dmesg、tombstone/ANR、dumpsys、属性快照等）。
-- **一键打点与脱敏归档**：支持全局 `F9` 时间轴打点与同步截屏；停止抓取自动脱敏手机号、IP、序列号、IMEI、Token，生成含 `summary.md` 与 `manifest.json`（SHA256）的标准化 ZIP 诊断包，支持一键复制文件到剪贴板直接粘贴发送。
+- **一键打点与归档**：支持全局 `F9` 时间轴打点与同步截屏；停止抓取生成含 `summary.md` 与 `manifest.json`（SHA256）的标准化 ZIP 诊断包，支持一键复制文件到剪贴板直接粘贴发送。
 
 ### 4. Fluent Design 2 体验
 - 完整支持浅色 / 深色 / 跟随系统主题即时切换与 Mica 窗口材质。
@@ -40,7 +40,7 @@ DroidTrace.slnx
 │  ├─ DroidTrace.Core.Privilege  # ADB / ROOT(su) 权限探测、能力矩阵与最大化采集计划
 │  ├─ DroidTrace.Core.Capture    # 有界 Channel 管线、Logcat/异常扫描、FPS/CPU/GPU/DDR 采样、时间轴打点
 │  ├─ DroidTrace.Core.Scrcpy     # scrcpy 5.1 协议（视频握手/帧解析 + 控制编码）、UI 控件树解析、MP4 Remux
-│  ├─ DroidTrace.Core.Packager   # 流式隐私脱敏、summary.md、manifest.json 与异步 ZIP 打包
+│  ├─ DroidTrace.Core.Packager   # summary.md、manifest.json 与异步 ZIP 打包
 │  ├─ DroidTrace.Cli             # 命令行工具、标准 MCP (stdio) 服务端与本机 Agent Bridge 客户端
 │  └─ DroidTrace.App.WinUI       # WinUI 3 + Reactor 桌面端、MF/D3D11 SwapChainPanel 硬解渲染与 Agent Bridge
 ├─ tests/
@@ -85,7 +85,7 @@ dotnet run --project src/DroidTrace.App.WinUI
 # 设备与诊断
 droidtrace devices --json                        # 列出在线设备与 ROOT(su) 状态
 droidtrace info --json                           # 获取设备完整软硬件信息
-droidtrace capture -t 15 -p max --json           # 抓取 15 秒诊断数据并导出脱敏 ZIP
+droidtrace capture -t 15 -p max --json           # 抓取 15 秒诊断数据并导出诊断 ZIP
 droidtrace perf -n 5 --json                      # 连续采样 5 次 FPS / CPU / GPU / DDR
 droidtrace shell "getprop ro.build.display.id"   # 执行 ADB shell 命令
 

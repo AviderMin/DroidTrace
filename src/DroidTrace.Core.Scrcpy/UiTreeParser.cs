@@ -68,10 +68,12 @@ public static partial class UiTreeParser
             if (!m.Success)
                 continue;
 
-            var left = int.Parse(m.Groups[1].Value);
-            var top = int.Parse(m.Groups[2].Value);
-            var right = int.Parse(m.Groups[3].Value);
-            var bottom = int.Parse(m.Groups[4].Value);
+            // 超长数字会溢出 int.TryParse，按坏节点跳过（与本文其余解析失败策略一致）
+            if (!int.TryParse(m.Groups[1].Value, out var left)
+                || !int.TryParse(m.Groups[2].Value, out var top)
+                || !int.TryParse(m.Groups[3].Value, out var right)
+                || !int.TryParse(m.Groups[4].Value, out var bottom))
+                continue;
             if (right <= left || bottom <= top)
                 continue;
 

@@ -4,39 +4,13 @@ using System.Text;
 namespace DroidTrace.Core.Packager;
 
 /// <summary>
-/// 流式 ZIP 归档器：采用快速压缩级别，文本文件按需脱敏，已知二进制原样拷贝。
-/// 目录保持 logs/ dumps/ media/ 结构，summary.md 与 manifest.json 置于根。
-/// 先写临时文件、成功后再原子替换，避免中断时留下损坏包。
+/// 流式 ZIP 归档器：目录保持 logs/ dumps/ media/ 结构，summary.md 与 manifest.json 置于根。
+/// 先写临时文件、成功后再原子替换，避免中断时留下损坏包。不覆盖已存在的目标文件。
 /// </summary>
 public sealed class ZipPackager
 {
-    // 已知二进制扩展名：这些原样拷贝，其余（含无扩展名）默认按文本脱敏，避免未知文本漏脱敏。
-    private static readonly HashSet<string> BinaryExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp",
-        ".mp4", ".mov", ".mkv", ".h264", ".h265", ".hevc",
-        ".mp3", ".wav", ".amr",
-        ".zip", ".gz", ".tgz", ".7z", ".tar", ".bin",
-        ".so", ".apk", ".jar", ".dmp", ".db",
-    };
-
-    private readonly RedactionOptions _redaction;
-
-    public ZipPackager(RedactionOptions? redaction = null)
-    {
-        // fail-safe：未显式指定时默认脱敏（与 Redactor 的安全默认一致）。
-        _redaction = redaction ?? RedactionOptions.All;
-    }
-
-    /// <summary>判断某相对路径应按文本（需脱敏）还是二进制（原样）处理。未知/无扩展名按文本。</summary>
-    public static bool IsTextContent(string relativePath)
-    {
-        var ext = Path.GetExtension(relativePath);
-        return !BinaryExtensions.Contains(ext);
-    }
-
     /// <summary>
-    /// 打包 sourceDir 下的 logs/ dumps/ media/ 等内容，并写入额外的文本文档（如 summary.md、manifest.json）。
+    /// 打包 sourceDir 下的内容，并写入额外的文本文档（如 summary.md、manifest.json）。
     /// </summary>
     public async Task<string> PackageAsync(
         string sourceDir,
@@ -68,8 +42,7 @@ public sealed class ZipPackager
                                 continue;
                             var entry = archive.CreateEntry(entryName, CompressionLevel.Fastest);
                             await using var es = entry.Open();
-                            var redacted = Redactor.Redact(content, _redaction);
-                            await es.WriteAsync(Encoding.UTF8.GetBytes(redacted), ct).ConfigureAwait(false);
+                            await es.WriteAsync(Encoding.UTF8.GetBytes(content), ct).ConfigureAwait(false);
                         }
                     }
 
@@ -95,23 +68,16 @@ public sealed class ZipPackager
 
                             var entry = archive.CreateEntry(relative, CompressionLevel.Fastest);
                             await using var target = entry.Open();
-                            if (IsTextContent(relative))
-                            {
-                                await using var src = File.OpenRead(full);
-                                await Redactor.RedactStreamAsync(src, target, _redaction, ct).ConfigureAwait(false);
-                            }
-                            else
-                            {
-                                await using var src = File.OpenRead(full);
-                                await src.CopyToAsync(target, ct).ConfigureAwait(false);
-                            }
+                            await using var src = File.OpenRead(full);
+                            await src.CopyToAsync(target, ct).ConfigureAwait(false);
                         }
                     }
                 }
                 await fileStream.FlushAsync(ct).ConfigureAwait(false);
             }
 
-            File.Move(tempPath, fullOut, overwrite: true);
+            // 不覆盖：目标已存在时抛 IOException，交由上层转为错误提示，避免销毁用户已有文件。
+            File.Move(tempPath, fullOut);
             return fullOut;
         }
         catch

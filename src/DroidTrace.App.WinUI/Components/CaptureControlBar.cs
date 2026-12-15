@@ -3,7 +3,7 @@ using DroidTrace.Core.Capture;
 
 namespace DroidTrace.App.WinUI.Components;
 
-/// <summary>底部悬浮控制栏：启停主按钮、实时遥测与崩溃跳转、严格垂直居中对齐的预设/脱敏/打点。</summary>
+/// <summary>底部悬浮控制栏：启停主按钮、实时遥测与崩溃跳转、严格垂直居中对齐的预设/打点。</summary>
 public static class CaptureControlBar
 {
     private static readonly string[] Presets = ["最大能力全量", "应用闪退精简", "系统底层排查"];
@@ -25,9 +25,7 @@ public static class CaptureControlBar
     public static Element Render(
         UiSnapshot s,
         CapturePreset preset,
-        bool redact,
         Action<CapturePreset> setPreset,
-        Action<bool> setRedact,
         Action toggle,
         Action marker,
         Action jumpToErrors)
@@ -114,7 +112,7 @@ public static class CaptureControlBar
 
         var markerLabel = s.MarkerCount > 0 ? $"打点 F9 ({s.MarkerCount})" : "打点 F9";
         var rightControls = Grid(
-            columns: [GridSize.Auto, GridSize.Auto, GridSize.Auto],
+            columns: [GridSize.Auto, GridSize.Auto],
             rows: [GridSize.Auto],
             ComboBox(Presets, ToIndex(preset), i => setPreset(ToPreset(i)))
                 .IsEnabled(!s.Capturing && !s.IsBusy)
@@ -132,15 +130,6 @@ public static class CaptureControlBar
                 .AutomationName("选择采集场景预设")
                 .ToolTip("选择诊断预设方案（开始抓取前切换生效）")
                 .Grid(column: 0),
-            CheckBox(redact, setRedact, "隐私脱敏")
-                .IsEnabled(!s.IsBusy)
-                .MinWidth(0)
-                .Height(32)
-                .VAlign(VerticalAlignment.Center)
-                .VerticalContentAlignment(VerticalAlignment.Center)
-                .Set(cb => cb.Padding = new Thickness(8, 0, 0, 0))
-                .ToolTip("打包时自动脱敏序列号、手机号、公网 IP 与 Token")
-                .Grid(column: 1),
             Button(
                 HStack(6,
                     UiKit.Glyph("\uE7C1"),
@@ -152,7 +141,7 @@ public static class CaptureControlBar
                 .Padding(12, 0, 12, 0)
                 .AutomationName("时间轴打点 F9")
                 .ToolTip("快捷键 F9：记录复现节点并自动截取真机屏幕")
-                .Grid(column: 2))
+                .Grid(column: 1))
             .Set(g => g.ColumnSpacing = 12)
             .VAlign(VerticalAlignment.Center);
 

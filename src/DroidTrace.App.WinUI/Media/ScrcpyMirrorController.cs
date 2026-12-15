@@ -106,6 +106,11 @@ public sealed class ScrcpyMirrorController : IAsyncDisposable
             State = MirrorConnectionState.Error;
             ErrorMessage = ex.Message;
             StateChanged?.Invoke();
+            // 初始化失败时回收已建立的 scrcpy 会话/渲染器，避免遗留孤儿进程与 socket。
+            try { if (_session is not null) await _session.DisposeAsync().ConfigureAwait(false); } catch { }
+            try { _renderer?.Dispose(); } catch { }
+            _session = null;
+            _renderer = null;
             throw;
         }
     }

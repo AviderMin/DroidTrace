@@ -489,7 +489,8 @@ public sealed unsafe class ScrcpyVideoRenderer : IDisposable
                     null,
                     D3D_DRIVER_TYPE.D3D_DRIVER_TYPE_WARP,
                     HMODULE.Null,
-                    D3D11_CREATE_DEVICE_FLAG.D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    D3D11_CREATE_DEVICE_FLAG.D3D11_CREATE_DEVICE_BGRA_SUPPORT
+                    | D3D11_CREATE_DEVICE_FLAG.D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
                     pLevels,
                     (uint)levels.Length,
                     PInvoke.D3D11_SDK_VERSION,
@@ -522,6 +523,9 @@ public sealed unsafe class ScrcpyVideoRenderer : IDisposable
         var vcIid = typeof(ID3D11VideoContext).GUID;
         if (_context->QueryInterface(&vcIid, (void**)&vc).Succeeded)
             _videoContext = vc;
+
+        if (_videoDevice is null || _videoContext is null)
+            throw new InvalidOperationException("当前图形环境不支持 D3D11 视频处理（远程桌面/虚拟机常见），无法上屏；请核对显示适配器后重连。");
 
         // 创建 MF DXGI Device Manager 并绑定 D3D11 设备
         IMFDXGIDeviceManager* mgr = null;
@@ -1101,7 +1105,10 @@ public sealed unsafe class ScrcpyVideoRenderer : IDisposable
         EnsureSwapChainSize(dstW, dstH);
         EnsureVideoProcessor(srcW, srcH, dstW, dstH);
         if (_vp is null || _vpEnum is null || _vpOutputView is null)
+        {
+            ThrowIfDeviceRemoved();
             return false;
+        }
 
         ID3D11VideoProcessorInputView* inputView = null;
         try
@@ -1117,6 +1124,7 @@ public sealed unsafe class ScrcpyVideoRenderer : IDisposable
             if (_videoDevice->CreateVideoProcessorInputView((ID3D11Resource*)srcTexture, _vpEnum, &inDesc, &inputView).Failed
                 || inputView is null)
             {
+                ThrowIfDeviceRemoved();
                 return false;
             }
 
@@ -1149,16 +1157,35 @@ public sealed unsafe class ScrcpyVideoRenderer : IDisposable
             };
 
             if (_videoContext->VideoProcessorBlt(_vp, _vpOutputView, 0, 1, &stream).Failed)
+            {
+                ThrowIfDeviceRemoved();
                 return false;
+            }
 
             SaveLastFrameLocked();
             ApplySwapChainMatrixLocked();
-            return _swapChain->Present(0, 0).Succeeded;
+            if (_swapChain->Present(0, 0).Failed)
+            {
+                ThrowIfDeviceRemoved();
+                return false;
+            }
+            return true;
         }
         finally
         {
             Release(ref inputView);
         }
+    }
+
+    // GPU TDR / 驱动更新 / RDP 会话切换会使设备进入移除状态；抛出真实原因，
+    // 让 RunVideoLoopAsync 的 catch 把镜像状态置 Error，用户重连即可重建资源。
+    private void ThrowIfDeviceRemoved()
+    {
+        if (_device is null)
+            return;
+        var reason = _device->GetDeviceRemovedReason();
+        if (reason.Failed)
+            throw new COMException($"Direct3D 11 设备已移除 (0x{(uint)reason.Value:X8})，请点击重连重建渲染资源。", reason.Value);
     }
 
     private void EnsureSwapChainSize(int width, int height)
@@ -1182,6 +1209,10 @@ public sealed unsafe class ScrcpyVideoRenderer : IDisposable
             _swapWidth = width;
             _swapHeight = height;
             ApplySwapChainMatrixLocked();
+        }
+        else
+        {
+            ThrowIfDeviceRemoved();
         }
     }
 

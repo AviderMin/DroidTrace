@@ -60,6 +60,17 @@ public sealed class AdbSyncTests
         return frame;
     }
 
+    // FAIL 帧：id(4) + 声明长度(4) + 消息体；声明长度可远大于实际消息体。
+    private static byte[] FailHeader(int declaredLength, string message)
+    {
+        var msg = Encoding.UTF8.GetBytes(message);
+        var frame = new byte[8 + msg.Length];
+        Encoding.ASCII.GetBytes("FAIL", 0, 4, frame, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(4), (uint)declaredLength);
+        msg.CopyTo(frame, 8);
+        return frame;
+    }
+
     [TestMethod]
     public async Task SendAsync_EmitsSendDataDoneFrames()
     {
@@ -110,5 +121,33 @@ public sealed class AdbSyncTests
         Assert.AreEqual("foo", entries[0].Name);
         Assert.AreEqual(10L, entries[0].Size);
         Assert.AreEqual(AdbSyncClient.Mode0644, entries[0].Mode);
+    }
+
+    [TestMethod]
+    public async Task RecvAsync_FailFrame_ThrowsWithoutAllocatingDeclaredLength()
+    {
+        var fake = new FakeDuplexStream(FailHeader(int.MaxValue, "failure"));
+        var sync = new AdbSyncClient(fake);
+
+        var ex = await Assert.ThrowsAsync<AdbException>(
+            () => sync.RecvAsync("/sdcard/x.txt", new MemoryStream()));
+
+        StringAssert.Contains(ex.Message, "FAIL");
+        StringAssert.Contains(ex.Message, "失败");
+        StringAssert.Contains(ex.Message, "failure");
+    }
+
+    [TestMethod]
+    public async Task ListAsync_FailFrame_ThrowsWithoutAllocatingDeclaredLength()
+    {
+        var fake = new FakeDuplexStream(FailHeader(int.MaxValue, "failure"));
+        var sync = new AdbSyncClient(fake);
+
+        var ex = await Assert.ThrowsAsync<AdbException>(
+            () => sync.ListAsync("/sdcard/"));
+
+        StringAssert.Contains(ex.Message, "FAIL");
+        StringAssert.Contains(ex.Message, "失败");
+        StringAssert.Contains(ex.Message, "failure");
     }
 }

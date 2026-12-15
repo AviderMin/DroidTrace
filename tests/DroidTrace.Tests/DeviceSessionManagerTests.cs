@@ -133,4 +133,43 @@ public sealed class DeviceSessionManagerTests
             if (Directory.Exists(root)) Directory.Delete(root, true);
         }
     }
+
+    [TestMethod]
+    public async Task DisposeDuringProbe_DoesNotLeakSessionOrFireOnline()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "dt_sess_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var probeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseProbe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var onlineCount = 0;
+
+        var mgr = new DeviceSessionManager(
+            _ => EmptyTracker(),
+            async (_, _) =>
+            {
+                probeEntered.TrySetResult();
+                await releaseProbe.Task;
+                return new DeviceInfo("S1", "Pixel", "14");
+            },
+            root);
+        mgr.DeviceOnline += _ => Interlocked.Increment(ref onlineCount);
+
+        try
+        {
+            var applyTask = mgr.ApplySnapshotAsync(new[] { Usb(1, "usb123") });
+            await probeEntered.Task;
+
+            // 在 _probe 挂起期间销毁管理器
+            await mgr.DisposeAsync();
+            releaseProbe.TrySetResult();
+            await applyTask;
+
+            Assert.AreEqual(0, onlineCount, "已销毁的管理器不得触发 DeviceOnline");
+            Assert.IsEmpty(mgr.Sessions, "已销毁的管理器不得残留会话");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
 }
