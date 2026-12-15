@@ -19,6 +19,9 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
     /// <summary>最近一次启动的 server 日志路径（stdout/stderr），便于诊断。</summary>
     public string? LastLogPath { get; private set; }
 
+    /// <summary>当设备端 scrcpy-server 输出 ERROR 级别日志时触发（如小米未开启安全设置导致 INJECT_EVENTS 失败）。</summary>
+    public event Action<string>? ServerErrorReceived;
+
     public ScrcpyServerManager(AdbClient client, string serial, int transportId, string localServerPath)
     {
         _client = client;
@@ -50,7 +53,7 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
             _serverProcess = null;
         }
 
-        var adb = AdbServer.AdbPath ?? throw new AdbException("未找到 adb.exe，无法启动 scrcpy-server。");
+        var adb = AdbServer.AdbPath ?? AdbServerLocator.Locate() ?? throw new AdbException("未找到 adb.exe，无法启动 scrcpy-server。");
         var psi = new ProcessStartInfo(adb) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         psi.ArgumentList.Add("-s");
         psi.ArgumentList.Add(_serial);
@@ -58,8 +61,8 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
         psi.ArgumentList.Add(ScrcpyArgs.BuildLaunchCommand(options));
         _serverProcess = Process.Start(psi) ?? throw new AdbException("无法启动 scrcpy-server 进程。");
 
-        // 持续排空 stdout/stderr，避免长时间录屏时管道写满阻塞设备端进程；同时落盘便于诊断。
-        LastLogPath = Path.Combine(Path.GetTempPath(), "DroidTrace", "scrcpy-server.log");
+        // 持续排空 stdout/stderr，避免长时间投屏时管道写满阻塞设备端进程；同时落盘便于诊断。
+        LastLogPath = Path.Combine(Path.GetTempPath(), "DroidTrace", $"scrcpy-server-{_transportId}.log");
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(LastLogPath)!);
@@ -68,21 +71,26 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
         catch { LastLogPath = null; }
 
         var logPath = LastLogPath;
-        _serverProcess.OutputDataReceived += (_, e) => AppendLog(logPath, e.Data);
-        _serverProcess.ErrorDataReceived += (_, e) => AppendLog(logPath, e.Data);
+        _serverProcess.OutputDataReceived += (_, e) => HandleServerLine(logPath, e.Data);
+        _serverProcess.ErrorDataReceived += (_, e) => HandleServerLine(logPath, e.Data);
         _serverProcess.BeginOutputReadLine();
         _serverProcess.BeginErrorReadLine();
 
-        // TODO(media): 读取 server stdout 完成 device 握手，打开 video/control 本地转发 socket，
-        // 交由 MediaFoundation/FFmpeg+D3D11 硬解与 SwapChainPanel 渲染；录制时把 H.264/H.265 流 Remux 为 MP4。
         return Task.CompletedTask;
     }
 
-    private static void AppendLog(string? path, string? line)
+    private void HandleServerLine(string? path, string? line)
     {
-        if (path is null || line is null)
+        if (line is null)
             return;
-        try { File.AppendAllText(path, line + Environment.NewLine); } catch { /* 日志失败忽略 */ }
+        if (path is not null)
+        {
+            try { File.AppendAllText(path, line + Environment.NewLine); } catch { /* 日志失败忽略 */ }
+        }
+        if (line.Contains("ERROR:", StringComparison.OrdinalIgnoreCase))
+        {
+            try { ServerErrorReceived?.Invoke(line); } catch { }
+        }
     }
 
     /// <summary>停止设备端进程并清理临时文件。</summary>

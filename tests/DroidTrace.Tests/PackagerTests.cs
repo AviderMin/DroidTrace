@@ -134,6 +134,6 @@ public sealed class PackagerTests
             capabilities: Array.Empty<Capability>(),
             files: Array.Empty<ManifestFile>());
 
-        Assert.AreEqual("0.1.1", manifest.AppVersion);
+        Assert.AreEqual("0.1.2", manifest.AppVersion);
     }
 }

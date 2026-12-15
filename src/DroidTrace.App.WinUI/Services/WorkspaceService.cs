@@ -1,10 +1,10 @@
+using DroidTrace.App.WinUI.Media;
 using DroidTrace.App.WinUI.State;
 using DroidTrace.Core.Adb;
 using DroidTrace.Core.Capture;
 using DroidTrace.Core.Privilege;
+using DroidTrace.Core.Scrcpy;
 using Microsoft.UI.Dispatching;
-using Microsoft.UI.Xaml.Media.Imaging;
-using Windows.Storage.Streams;
 
 namespace DroidTrace.App.WinUI.Services;
 
@@ -42,12 +42,12 @@ public sealed class WorkspaceService : IAsyncDisposable
     private long _stateVersion;
     private long _logVersion;
     private long _perfVersion;
-    private long _mirrorVersion;
-    private BitmapImage? _liveFrame;
-    private int _liveWidth;
-    private int _liveHeight;
-    private readonly Dictionary<int, CancellationTokenSource> _liveMirrorCts = new();
-    private readonly Dictionary<int, Task> _liveMirrorTasks = new();
+    private readonly Dictionary<int, ScrcpyMirrorController> _mirrors = new();
+    private readonly Dictionary<int, (int W, int H)> _physicalSizes = new();
+    private bool _agentControlEnabled = true;
+    private long _agentActionSeq;
+    private AgentVisualAction? _lastAgentAction;
+    private AgentControlBridge? _agentBridge;
     private readonly DispatcherQueue? _dispatcher;
     private int? _selectedTid;
     private string? _lastScreenshot;
@@ -87,6 +87,9 @@ public sealed class WorkspaceService : IAsyncDisposable
         _devices.DeviceOnline += OnDeviceOnline;
         _devices.DeviceOffline += OnDeviceOffline;
 
+        try { _agentBridge = new AgentControlBridge(this, _workRoot); }
+        catch { /* 极端端口受限环境下降级运行 */ }
+
         _processExitHandler = (_, _) =>
         {
             try { DisposeAsync().AsTask().Wait(3000); } catch { }
@@ -101,6 +104,25 @@ public sealed class WorkspaceService : IAsyncDisposable
     public long StateVersion => Volatile.Read(ref _stateVersion);
     public long LogVersion => Volatile.Read(ref _logVersion);
     public long PerfVersion => Volatile.Read(ref _perfVersion);
+    public bool AgentControlEnabled => Volatile.Read(ref _agentControlEnabled);
+
+    public ScrcpyMirrorController? SelectedMirrorController
+    {
+        get
+        {
+            lock (_gate)
+                return _selectedTid is { } tid && _mirrors.TryGetValue(tid, out var m) ? m : null;
+        }
+    }
+
+    public void SetAgentControlEnabled(bool enabled)
+    {
+        Volatile.Write(ref _agentControlEnabled, enabled);
+        ShowToast(
+            enabled ? "已允许 AI Agent 通过 MCP / CLI 介入操作手机。" : "已暂停 AI Agent 介入操控（仅允许手动触控）。",
+            enabled ? ToastKind.Success : ToastKind.Warning);
+        BumpState();
+    }
 
     private void BumpState() => Interlocked.Increment(ref _stateVersion);
     private void BumpLogs() => Interlocked.Increment(ref _logVersion);
@@ -155,7 +177,7 @@ public sealed class WorkspaceService : IAsyncDisposable
     private void OnDeviceOnline(DeviceSessionContext session)
     {
         StartLiveLogcat(session);
-        StartLiveMirror(session);
+        EnsureSelectedMirrorRunning();
 
         lock (_gate)
         {
@@ -171,19 +193,20 @@ public sealed class WorkspaceService : IAsyncDisposable
     private void OnDeviceOffline(DeviceSessionContext session)
     {
         CancellationTokenSource? perfCts = null;
-        CancellationTokenSource? mirrorCts = null;
+        ScrcpyMirrorController? mirror = null;
         ActiveCapture? cap = null;
         lock (_gate)
         {
             _probedOnlineTids.Remove(session.TransportId);
             _rootStates.Remove(session.TransportId);
             _deviceExtras.Remove(session.TransportId);
+            _physicalSizes.Remove(session.TransportId);
             _captureMode.Remove(session.TransportId);
             _livePerfUsingRoot.Remove(session.TransportId);
             if (_livePerfCts.Remove(session.TransportId, out var c))
                 perfCts = c;
-            if (_liveMirrorCts.Remove(session.TransportId, out var mc))
-                mirrorCts = mc;
+            if (_mirrors.Remove(session.TransportId, out var m))
+                mirror = m;
             // 设备离线即取消并移除残留采集与日志/性能缓存，避免僵尸任务与无界内存增长（此处不打包）
             if (_captures.Remove(session.TransportId, out var removedCap))
                 cap = removedCap;
@@ -192,7 +215,7 @@ public sealed class WorkspaceService : IAsyncDisposable
         }
         try { perfCts?.Cancel(); } catch { }
         try { perfCts?.Dispose(); } catch { }
-        try { mirrorCts?.Cancel(); } catch { }
+        if (mirror is not null) _ = mirror.DisposeAsync();
         try { cap?.Cts.Cancel(); } catch { }
         BumpState();
         BumpPerf();
@@ -201,27 +224,29 @@ public sealed class WorkspaceService : IAsyncDisposable
     /// <summary>会话销毁时（拔线/退出）取消并等待该设备的实时日志、性能采样与采集任务收敛。</summary>
     private async Task CleanupDeviceResourcesAsync(int tid)
     {
-        CancellationTokenSource? perfCts, mirrorCts;
+        CancellationTokenSource? perfCts;
+        ScrcpyMirrorController? mirror;
         ActiveCapture? cap;
-        Task? logTask, perfTask, mirrorTask;
+        Task? logTask, perfTask;
         lock (_gate)
         {
             _livePerfCts.TryGetValue(tid, out perfCts);
-            _liveMirrorCts.TryGetValue(tid, out mirrorCts);
+            _mirrors.Remove(tid, out mirror);
             _captures.TryGetValue(tid, out cap);
             _liveLogTasks.TryGetValue(tid, out logTask);
             _livePerfTasks.TryGetValue(tid, out perfTask);
-            _liveMirrorTasks.TryGetValue(tid, out mirrorTask);
         }
 
         try { perfCts?.Cancel(); } catch { }
-        try { mirrorCts?.Cancel(); } catch { }
         try { cap?.Cts.Cancel(); } catch { }
+        if (mirror is not null)
+        {
+            try { await mirror.DisposeAsync().ConfigureAwait(false); } catch { }
+        }
 
-        var waits = new List<Task>(4);
+        var waits = new List<Task>(3);
         if (logTask is not null) waits.Add(logTask);
         if (perfTask is not null) waits.Add(perfTask);
-        if (mirrorTask is not null) waits.Add(mirrorTask);
         if (cap is not null) waits.Add(cap.RunTask);
         if (waits.Count > 0)
         {
@@ -304,162 +329,425 @@ public sealed class WorkspaceService : IAsyncDisposable
         }
     }
 
-    private void StartLiveMirror(DeviceSessionContext session)
+    // ---------------- scrcpy 5.1 + Media Foundation/D3D11 实时镜像投屏 ----------------
+
+    private void EnsureSelectedMirrorRunning()
     {
-        var tid = session.TransportId;
+        var tid = ResolveSelected();
+        if (tid is null)
+            return;
+
+        var session = _devices.Sessions.FirstOrDefault(s => s.TransportId == tid.Value);
+        if (session is null)
+            return;
+
+        var serverPath = ScrcpyServerLocator.Resolve();
+        if (serverPath is null)
+            return;
+
+        ScrcpyMirrorController? newController = null;
+        List<ScrcpyMirrorController>? staleToDispose = null;
+
         lock (_gate)
         {
-            if (_liveMirrorTasks.TryGetValue(tid, out var existing) && !existing.IsCompleted)
-                return;
-            var cts = CancellationTokenSource.CreateLinkedTokenSource(session.Token, _serviceCts.Token);
-            _liveMirrorCts[tid] = cts;
-            _liveMirrorTasks[tid] = Task.Run(() => RunLiveMirrorAsync(session, cts));
-        }
-    }
-
-    private async Task RunLiveMirrorAsync(DeviceSessionContext session, CancellationTokenSource cts)
-    {
-        var tid = session.TransportId;
-        var ct = cts.Token;
-        try
-        {
-            while (!ct.IsCancellationRequested)
+            // 释放非当前选中设备的投屏会话，节省多设备带宽与手机端编码器功耗
+            foreach (var kv in _mirrors.ToArray())
             {
-                int? selected;
-                lock (_gate) selected = _selectedTid;
-                if (selected != tid)
+                if (kv.Key != tid.Value)
                 {
-                    await Task.Delay(400, ct).ConfigureAwait(false);
-                    continue;
+                    _mirrors.Remove(kv.Key);
+                    (staleToDispose ??= new()).Add(kv.Value);
+                }
+            }
+
+            if (_mirrors.TryGetValue(tid.Value, out var existing)
+                && existing.State is MirrorConnectionState.Connecting or MirrorConnectionState.Streaming)
+            {
+                // 已在运行或连接中
+            }
+            else
+            {
+                if (existing is not null)
+                {
+                    _mirrors.Remove(tid.Value);
+                    (staleToDispose ??= new()).Add(existing);
                 }
 
+                newController = new ScrcpyMirrorController(_adb, session.Serial, tid.Value, serverPath, _dispatcher, ScrcpyOptions.LiveMirror);
+                newController.StateChanged += BumpState;
+                newController.WarningRaised += msg => ShowToast(msg, ToastKind.Warning, "触控权限提示");
+                _mirrors[tid.Value] = newController;
+            }
+        }
+
+        if (staleToDispose is not null)
+        {
+            foreach (var old in staleToDispose)
+                _ = old.DisposeAsync();
+        }
+
+        if (newController is not null)
+        {
+            var ctrl = newController;
+            BumpState();
+            _ = Task.Run(async () =>
+            {
                 try
                 {
-                    var png = await ReadFrameAsync(tid, ct).ConfigureAwait(false);
-                    var (frame, w, h) = await DecodeFrameAsync(png, ct).ConfigureAwait(false);
-                    lock (_gate)
-                    {
-                        _liveFrame = frame;
-                        _liveWidth = w;
-                        _liveHeight = h;
-                        _mirrorVersion++;
-                    }
-                    BumpState();
+                    await ctrl.StartAsync(_serviceCts.Token).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException)
+                catch (Exception ex) when (!_serviceCts.IsCancellationRequested)
                 {
-                    break;
+                    ShowToast($"实时投屏启动失败：{ex.Message}", ToastKind.Warning);
                 }
-                catch
-                {
-                    // 单帧失败忽略，下一帧重试
-                }
-
-                await Task.Delay(200, ct).ConfigureAwait(false); // ~5 fps
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // 设备下线或应用退出
-        }
-        finally
-        {
-            lock (_gate)
-            {
-                _liveMirrorCts.Remove(tid);
-                _liveMirrorTasks.Remove(tid);
-            }
-            try { cts.Dispose(); } catch { }
+            });
         }
     }
 
-    private async Task<byte[]> ReadFrameAsync(int tid, CancellationToken ct)
+    /// <summary>手动重启当前选中设备的 scrcpy 实时投屏。</summary>
+    public async Task ReconnectSelectedMirrorAsync(CancellationToken ct = default)
     {
-        var stream = await _adb.ExecOutAsync(tid, "screencap -p", ct).ConfigureAwait(false);
+        var tid = ResolveSelected();
+        if (tid is null)
+        {
+            ShowToast("请先连接一台 Android 设备。", ToastKind.Warning);
+            return;
+        }
+
+        ScrcpyMirrorController? old = null;
+        lock (_gate)
+        {
+            if (_mirrors.Remove(tid.Value, out var existing))
+                old = existing;
+        }
+        if (old is not null)
+        {
+            try { await old.DisposeAsync().ConfigureAwait(false); } catch { }
+        }
+
+        var serverPath = ScrcpyServerLocator.Resolve();
+        if (serverPath is null)
+        {
+            ShowToast("未找到内置 scrcpy-server（tools/scrcpy/scrcpy-server）。", ToastKind.Error);
+            return;
+        }
+
+        EnsureSelectedMirrorRunning();
+    }
+
+    // ---------------- Agent Bridge 接入接口（供 CLI / MCP 毫秒级控制与观屏） ----------------
+
+    public object GetAgentMirrorStatus(string? deviceSelector)
+    {
+        var session = ResolveSessionBySelector(deviceSelector);
+        ScrcpyMirrorController? ctrl = null;
+        lock (_gate)
+        {
+            if (session is not null)
+                _mirrors.TryGetValue(session.TransportId, out ctrl);
+        }
+
+        return new
+        {
+            connected = true,
+            agentControlEnabled = AgentControlEnabled,
+            selectedTransportId = _selectedTid,
+            device = session is null ? null : new
+            {
+                transportId = session.TransportId,
+                serial = session.Serial,
+                model = session.Info.Model,
+                androidVersion = session.Info.AndroidVersion,
+            },
+            mirror = ctrl is null ? null : new
+            {
+                state = ctrl.State.ToString(),
+                isStreaming = ctrl.State == MirrorConnectionState.Streaming,
+                isHardware = ctrl.IsHardwareAccelerated,
+                hasControl = ctrl.HasControl,
+                inputPermissionMissing = ctrl.InputPermissionMissing,
+                width = ctrl.VideoWidth,
+                height = ctrl.VideoHeight,
+                fps = Math.Round(ctrl.CurrentFps, 1),
+                decoder = ctrl.DecoderName,
+            },
+        };
+    }
+
+    public async Task<AgentScreenResult?> CaptureAgentScreenAsync(string? deviceSelector, CancellationToken ct)
+    {
+        var session = ResolveSessionBySelector(deviceSelector);
+        if (session is null)
+            return null;
+
+        ScrcpyMirrorController? ctrl = null;
+        lock (_gate) _mirrors.TryGetValue(session.TransportId, out ctrl);
+
+        // 优先从活跃 GPU SwapChain 零等待抓取最新帧（< 15ms）
+        if (ctrl is { State: MirrorConnectionState.Streaming })
+        {
+            try
+            {
+                var gpuPng = await ctrl.CaptureLatestPngAsync(ct).ConfigureAwait(false);
+                if (gpuPng is { Length: > 8 })
+                {
+                    return new AgentScreenResult(
+                        session.TransportId,
+                        session.Serial,
+                        ctrl.VideoWidth,
+                        ctrl.VideoHeight,
+                        "scrcpy-gpu",
+                        gpuPng);
+                }
+            }
+            catch { /* 回退到 ADB screencap */ }
+        }
+
+        var stream = await _adb.ExecOutAsync(session.TransportId, "screencap -p", ct).ConfigureAwait(false);
         await using (stream.ConfigureAwait(false))
         using (var ms = new MemoryStream())
         {
             await stream.CopyToAsync(ms, ct).ConfigureAwait(false);
-            return ms.ToArray();
+            var png = ms.ToArray();
+            var (pw, ph) = await GetPhysicalScreenSizeAsync(session.TransportId, ct).ConfigureAwait(false);
+            return new AgentScreenResult(session.TransportId, session.Serial, pw, ph, "adb-screencap", png);
         }
     }
 
-    private Task<(BitmapImage Frame, int Width, int Height)> DecodeFrameAsync(byte[] png, CancellationToken ct)
+    public async Task<object> DumpUiTreeAsync(string? deviceSelector, CancellationToken ct)
     {
-        var tcs = new TaskCompletionSource<(BitmapImage, int, int)>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var dq = _dispatcher;
-        if (dq is null)
-        {
-            tcs.SetException(new InvalidOperationException("缺少 UI DispatcherQueue，无法渲染实时画面。"));
-            return tcs.Task;
-        }
+        var session = ResolveSessionBySelector(deviceSelector)
+            ?? throw new InvalidOperationException("未找到可用的在线 Android 设备。");
 
-        if (!dq.TryEnqueue(async () =>
+        var xml = await _adb.ShellAsync(
+            session.TransportId,
+            "uiautomator dump /data/local/tmp/dt_uidump.xml >/dev/null 2>&1 && cat /data/local/tmp/dt_uidump.xml && rm -f /data/local/tmp/dt_uidump.xml",
+            ct).ConfigureAwait(false);
+
+        var (pw, ph) = await GetPhysicalScreenSizeAsync(session.TransportId, ct).ConfigureAwait(false);
+        var nodes = UiTreeParser.Parse(xml, maxNodes: 200);
+        return new
         {
-            try
-            {
-                var bmp = new BitmapImage();
-                var ms = new InMemoryRandomAccessStream();
-                var writer = new DataWriter(ms.GetOutputStreamAt(0));
-                writer.WriteBytes(png);
-                await writer.StoreAsync();
-                await writer.FlushAsync();
-                writer.DetachStream();
-                writer.Dispose();
-                ms.Seek(0);
-                await bmp.SetSourceAsync(ms);
-                tcs.TrySetResult((bmp, (int)bmp.PixelWidth, (int)bmp.PixelHeight));
-            }
-            catch (Exception ex)
-            {
-                tcs.TrySetException(ex);
-            }
-        }))
-        {
-            tcs.TrySetException(new InvalidOperationException("无法调度 UI 线程。"));
-        }
-        return tcs.Task;
+            transportId = session.TransportId,
+            serial = session.Serial,
+            screenWidth = pw,
+            screenHeight = ph,
+            nodeCount = nodes.Count,
+            nodes,
+        };
     }
 
-    /// <summary>鼠标点按：把 0..1 归一化坐标换算成设备像素并注入 tap。</summary>
-    public void TapNormalized(double nx, double ny)
+    public async Task<AgentActionResult> ExecuteAgentActionAsync(AgentActionRequest req, CancellationToken ct)
+    {
+        var session = ResolveSessionBySelector(req.Device)
+            ?? throw new InvalidOperationException("未找到可用的在线 Android 设备。");
+
+        ScrcpyMirrorController? ctrl = null;
+        lock (_gate) _mirrors.TryGetValue(session.TransportId, out ctrl);
+
+        var useScrcpy = ctrl is { State: MirrorConnectionState.Streaming, HasControl: true, VideoWidth: > 0, VideoHeight: > 0 };
+        var (physW, physH) = await GetPhysicalScreenSizeAsync(session.TransportId, ct).ConfigureAwait(false);
+        var videoW = useScrcpy ? ctrl!.VideoWidth : physW;
+        var videoH = useScrcpy ? ctrl!.VideoHeight : physH;
+
+        // 坐标自适应：若调用方提供 coordWidth/coordHeight 则严格按该坐标系映射，否则若坐标超出视频尺寸则自动按物理屏映射
+        (int Vx, int Vy, double Nx, double Ny) MapToVideo(int x, int y)
+        {
+            var srcW = req.CoordWidth is > 0 ? req.CoordWidth.Value
+                : (x > videoW && physW > videoW ? physW : Math.Max(1, videoW));
+            var srcH = req.CoordHeight is > 0 ? req.CoordHeight.Value
+                : (y > videoH && physH > videoH ? physH : Math.Max(1, videoH));
+            var nx = Math.Clamp((double)x / srcW, 0, 1);
+            var ny = Math.Clamp((double)y / srcH, 0, 1);
+            var vx = (int)Math.Round(nx * Math.Max(1, videoW));
+            var vy = (int)Math.Round(ny * Math.Max(1, videoH));
+            return (vx, vy, nx, ny);
+        }
+
+        (int Px, int Py) MapToPhysical(int x, int y)
+        {
+            var srcW = req.CoordWidth is > 0 ? req.CoordWidth.Value : Math.Max(1, physW);
+            var srcH = req.CoordHeight is > 0 ? req.CoordHeight.Value : Math.Max(1, physH);
+            if (srcW == physW && srcH == physH)
+                return (x, y);
+            return (
+                (int)Math.Round(Math.Clamp((double)x / srcW, 0, 1) * physW),
+                (int)Math.Round(Math.Clamp((double)y / srcH, 0, 1) * physH));
+        }
+
+        var action = req.Action.Trim().ToLowerInvariant();
+        string? output = null;
+        string transport = useScrcpy ? "scrcpy-control" : "adb-input";
+
+        switch (action)
+        {
+            case "tap":
+            {
+                var x = req.X ?? throw new ArgumentException("tap 缺少 x 参数");
+                var y = req.Y ?? throw new ArgumentException("tap 缺少 y 参数");
+                var m = MapToVideo(x, y);
+                RecordAgentVisualAction(session.TransportId, "tap", $"tap ({m.Vx}, {m.Vy})", m.Nx, m.Ny, null, null);
+                if (useScrcpy)
+                    await ctrl!.TapAsync(m.Vx, m.Vy, 35, ct).ConfigureAwait(false);
+                else
+                {
+                    var p = MapToPhysical(x, y);
+                    output = await _adb.TapAsync(session.TransportId, p.Px, p.Py, ct).ConfigureAwait(false);
+                }
+                break;
+            }
+            case "long_press":
+            {
+                var x = req.X ?? throw new ArgumentException("long_press 缺少 x 参数");
+                var y = req.Y ?? throw new ArgumentException("long_press 缺少 y 参数");
+                var dur = Math.Clamp(req.DurationMs ?? 650, 200, 5000);
+                var m = MapToVideo(x, y);
+                RecordAgentVisualAction(session.TransportId, "long_press", $"长按 ({m.Vx}, {m.Vy}) {dur}ms", m.Nx, m.Ny, null, null);
+                if (useScrcpy)
+                    await ctrl!.LongPressAsync(m.Vx, m.Vy, dur, ct).ConfigureAwait(false);
+                else
+                {
+                    var p = MapToPhysical(x, y);
+                    output = await _adb.SwipeAsync(session.TransportId, p.Px, p.Py, p.Px, p.Py, dur, ct).ConfigureAwait(false);
+                }
+                break;
+            }
+            case "swipe":
+            {
+                var x1 = req.X1 ?? throw new ArgumentException("swipe 缺少 x1 参数");
+                var y1 = req.Y1 ?? throw new ArgumentException("swipe 缺少 y1 参数");
+                var x2 = req.X2 ?? throw new ArgumentException("swipe 缺少 x2 参数");
+                var y2 = req.Y2 ?? throw new ArgumentException("swipe 缺少 y2 参数");
+                var dur = Math.Clamp(req.DurationMs ?? 300, 40, 5000);
+                var m1 = MapToVideo(x1, y1);
+                var m2 = MapToVideo(x2, y2);
+                RecordAgentVisualAction(session.TransportId, "swipe", $"swipe ({m1.Vx},{m1.Vy})→({m2.Vx},{m2.Vy})", m1.Nx, m1.Ny, m2.Nx, m2.Ny);
+                if (useScrcpy)
+                    await ctrl!.SwipeAsync(m1.Vx, m1.Vy, m2.Vx, m2.Vy, dur, ct).ConfigureAwait(false);
+                else
+                {
+                    var p1 = MapToPhysical(x1, y1);
+                    var p2 = MapToPhysical(x2, y2);
+                    output = await _adb.SwipeAsync(session.TransportId, p1.Px, p1.Py, p2.Px, p2.Py, dur, ct).ConfigureAwait(false);
+                }
+                break;
+            }
+            case "scroll":
+            {
+                var x = req.X ?? videoW / 2;
+                var y = req.Y ?? videoH / 2;
+                var dx = (float)Math.Clamp(req.DeltaX ?? 0, -1, 1);
+                var dy = (float)Math.Clamp(req.DeltaY ?? -0.5, -1, 1);
+                var m = MapToVideo(x, y);
+                RecordAgentVisualAction(session.TransportId, "scroll", $"scroll ({dx:0.#}, {dy:0.#})", m.Nx, m.Ny, null, null);
+                if (useScrcpy)
+                    await ctrl!.ScrollAsync(m.Vx, m.Vy, dx, dy, ct).ConfigureAwait(false);
+                else
+                {
+                    var distY = (int)Math.Round(dy * physH * 0.35);
+                    var distX = (int)Math.Round(dx * physW * 0.35);
+                    var p = MapToPhysical(x, y);
+                    output = await _adb.SwipeAsync(session.TransportId, p.Px, p.Py, Math.Max(0, p.Px + distX), Math.Max(0, p.Py + distY), 260, ct).ConfigureAwait(false);
+                }
+                break;
+            }
+            case "key_event" or "key":
+            {
+                var kc = req.KeyCode ?? throw new ArgumentException("key_event 缺少 keyCode 参数");
+                RecordAgentVisualAction(session.TransportId, "key", $"key #{kc}", null, null, null, null);
+                if (useScrcpy)
+                    await ctrl!.PressKeyAsync(kc, 0, ct).ConfigureAwait(false);
+                else
+                    output = await _adb.KeyEventAsync(session.TransportId, kc, ct).ConfigureAwait(false);
+                break;
+            }
+            case "input_text" or "text":
+            {
+                var text = req.Text ?? throw new ArgumentException("input_text 缺少 text 参数");
+                var preview = text.Length > 18 ? text[..18] + "…" : text;
+                RecordAgentVisualAction(session.TransportId, "text", $"输入 \"{preview}\"", null, null, null, null);
+                if (useScrcpy)
+                    await ctrl!.SendTextAsync(text, ct).ConfigureAwait(false);
+                else
+                    output = await _adb.InputTextAsync(session.TransportId, text, ct).ConfigureAwait(false);
+                break;
+            }
+            default:
+                throw new ArgumentException($"不支持的 Agent 操作类型：{req.Action}");
+        }
+
+        return new AgentActionResult(session.TransportId, session.Serial, action, transport, videoW, videoH, output);
+    }
+
+    private void RecordAgentVisualAction(int tid, string action, string summary, double? x1, double? y1, double? x2, double? y2)
     {
         lock (_gate)
         {
-            if (_selectedTid is not { } tid) return;
-            if (ToPixel(nx, ny, _liveWidth, _liveHeight) is not { } p) return;
-            _ = Task.Run(async () =>
+            if (_selectedTid == tid)
             {
-                try { await _adb.TapAsync(tid, p.X, p.Y, CancellationToken.None).ConfigureAwait(false); }
-                catch (Exception ex) { SetNotice($"触控失败：{ex.Message}", isError: true); }
-            });
+                _lastAgentAction = new AgentVisualAction(
+                    Interlocked.Increment(ref _agentActionSeq),
+                    action,
+                    summary,
+                    x1, y1, x2, y2,
+                    DateTimeOffset.UtcNow);
+            }
         }
+        BumpState();
     }
 
-    /// <summary>鼠标滑动：起止归一化坐标换算为设备像素并注入 swipe。</summary>
-    public void SwipeNormalized(double x1, double y1, double x2, double y2, int durationMs)
+    private DeviceSessionContext? ResolveSessionBySelector(string? selector)
     {
-        lock (_gate)
-        {
-            if (_selectedTid is not { } tid) return;
-            var a = ToPixel(x1, y1, _liveWidth, _liveHeight);
-            var b = ToPixel(x2, y2, _liveWidth, _liveHeight);
-            if (a is not { } p1 || b is not { } p2) return;
-            _ = Task.Run(async () =>
-            {
-                try { await _adb.SwipeAsync(tid, p1.X, p1.Y, p2.X, p2.Y, durationMs, CancellationToken.None).ConfigureAwait(false); }
-                catch (Exception ex) { SetNotice($"滑动失败：{ex.Message}", isError: true); }
-            });
-        }
-    }
-
-    private static (int X, int Y)? ToPixel(double nx, double ny, int width, int height)
-    {
-        if (width <= 0 || height <= 0)
+        var sessions = _devices.Sessions;
+        if (sessions.Count == 0)
             return null;
-        var x = (int)Math.Clamp(nx * width, 0, width - 1);
-        var y = (int)Math.Clamp(ny * height, 0, height - 1);
-        return (x, y);
+
+        if (string.IsNullOrWhiteSpace(selector))
+        {
+            var selected = ResolveSelected();
+            return (selected is { } sid ? sessions.FirstOrDefault(s => s.TransportId == sid) : null) ?? sessions[0];
+        }
+
+        var key = selector.Trim();
+        if (int.TryParse(key, out var tid))
+        {
+            var byTid = sessions.FirstOrDefault(s => s.TransportId == tid);
+            if (byTid is not null)
+                return byTid;
+        }
+
+        return sessions.FirstOrDefault(s =>
+            string.Equals(s.Serial, key, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(s.Info.SerialNo, key, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task<(int W, int H)> GetPhysicalScreenSizeAsync(int tid, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            if (_physicalSizes.TryGetValue(tid, out var cached) && cached.W > 0 && cached.H > 0)
+                return cached;
+        }
+
+        try
+        {
+            var raw = await _adb.ShellAsync(tid, "wm size", ct).ConfigureAwait(false);
+            foreach (var line in raw.Split('\n', StringSplitOptions.RemoveEmptyEntries).Reverse())
+            {
+                var colon = line.LastIndexOf(':');
+                if (colon < 0)
+                    continue;
+                var parts = line[(colon + 1)..].Trim().Split('x');
+                if (parts.Length == 2 && int.TryParse(parts[0], out var w) && int.TryParse(parts[1], out var h) && w > 0 && h > 0)
+                {
+                    lock (_gate) _physicalSizes[tid] = (w, h);
+                    return (w, h);
+                }
+            }
+        }
+        catch { }
+
+        return (1080, 2400);
     }
 
     private void ProcessLiveLogLine(int tid, string line)
@@ -633,7 +921,9 @@ public sealed class WorkspaceService : IAsyncDisposable
             _lastScreenshot = null;
             _screenshotLoading = false;
             _screenshotError = null;
+            _lastAgentAction = null;
         }
+        EnsureSelectedMirrorRunning();
         BumpState();
     }
 
@@ -1035,6 +1325,25 @@ public sealed class WorkspaceService : IAsyncDisposable
                         ? $"实时日志流监听中 · {devices.Count} 台设备在线"
                         : "未发现设备 · 请连接 USB 或点击顶栏无线连接";
 
+            var activeMirror = selected is { } mtid && _mirrors.TryGetValue(mtid, out var mctrl) ? mctrl : null;
+            var mirrorVm = activeMirror is null
+                ? LiveMirrorVm.Empty with { AgentControlEnabled = AgentControlEnabled, LastAgentAction = _lastAgentAction }
+                : new LiveMirrorVm(
+                    activeMirror.TransportId,
+                    activeMirror.State == MirrorConnectionState.Connecting,
+                    activeMirror.State == MirrorConnectionState.Streaming,
+                    activeMirror.IsHardwareAccelerated,
+                    activeMirror.HasControl,
+                    activeMirror.InputPermissionMissing,
+                    activeMirror.VideoWidth,
+                    activeMirror.VideoHeight,
+                    activeMirror.CurrentFps,
+                    activeMirror.TotalFrames,
+                    activeMirror.DecoderName,
+                    activeMirror.ErrorMessage,
+                    AgentControlEnabled,
+                    _lastAgentAction);
+
             return new UiSnapshot(
                 devices,
                 selected,
@@ -1054,10 +1363,7 @@ public sealed class WorkspaceService : IAsyncDisposable
                 _busyText,
                 _toasts.ToArray(),
                 status,
-                _mirrorVersion,
-                _liveFrame,
-                _liveWidth,
-                _liveHeight);
+                mirrorVm);
         }
     }
 
@@ -1386,10 +1692,9 @@ public sealed class WorkspaceService : IAsyncDisposable
         CancellationTokenSource[] perfCtsList;
         lock (_gate)
         {
-            liveTasks = _liveLogTasks.Values.Concat(_livePerfTasks.Values).Concat(_liveMirrorTasks.Values).ToArray();
-            perfCtsList = _livePerfCts.Values.Concat(_liveMirrorCts.Values).ToArray();
+            liveTasks = _liveLogTasks.Values.Concat(_livePerfTasks.Values).ToArray();
+            perfCtsList = _livePerfCts.Values.ToArray();
             _livePerfCts.Clear();
-            _liveMirrorCts.Clear();
         }
         foreach (var c in perfCtsList)
         {
@@ -1399,6 +1704,23 @@ public sealed class WorkspaceService : IAsyncDisposable
         {
             try { await Task.WhenAny(Task.WhenAll(liveTasks), Task.Delay(2000)).ConfigureAwait(false); }
             catch { }
+        }
+
+        if (_agentBridge is not null)
+        {
+            try { await _agentBridge.DisposeAsync().ConfigureAwait(false); } catch { }
+            _agentBridge = null;
+        }
+
+        ScrcpyMirrorController[] mirrors;
+        lock (_gate)
+        {
+            mirrors = _mirrors.Values.ToArray();
+            _mirrors.Clear();
+        }
+        foreach (var m in mirrors)
+        {
+            try { await m.DisposeAsync().ConfigureAwait(false); } catch { }
         }
 
         try { _managerCts?.Cancel(); } catch { }

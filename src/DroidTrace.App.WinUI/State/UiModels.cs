@@ -46,6 +46,51 @@ public enum ToastKind
 
 public sealed record ToastItem(long Id, string Title, string Message, ToastKind Kind, DateTimeOffset ExpiresAt);
 
+/// <summary>Agent 介入操作的实时视觉轨迹事件（归一化坐标 0..1）。</summary>
+public sealed record AgentVisualAction(
+    long Id,
+    string Action,
+    string Summary,
+    double? X1,
+    double? Y1,
+    double? X2,
+    double? Y2,
+    DateTimeOffset Timestamp);
+
+/// <summary>左侧实时投屏视图状态快照。</summary>
+public sealed record LiveMirrorVm(
+    int? TransportId,
+    bool IsConnecting,
+    bool IsStreaming,
+    bool IsHardware,
+    bool HasControl,
+    bool InputPermissionMissing,
+    int Width,
+    int Height,
+    double Fps,
+    long FrameCount,
+    string DecoderName,
+    string? Error,
+    bool AgentControlEnabled,
+    AgentVisualAction? LastAgentAction)
+{
+    public static LiveMirrorVm Empty { get; } = new(
+        null,
+        false,
+        false,
+        false,
+        false,
+        false,
+        0,
+        0,
+        0,
+        0,
+        "",
+        null,
+        true,
+        null);
+}
+
 public sealed record UiSnapshot(
     IReadOnlyList<DeviceVm> Devices,
     int? SelectedTransportId,
@@ -65,10 +110,7 @@ public sealed record UiSnapshot(
     string? BusyText,
     IReadOnlyList<ToastItem> Toasts,
     string StatusText,
-    long LiveMirrorVersion,
-    Microsoft.UI.Xaml.Media.ImageSource? LiveMirrorFrame,
-    int LiveMirrorWidth,
-    int LiveMirrorHeight)
+    LiveMirrorVm Mirror)
 {
     public static UiSnapshot Empty { get; } = new(
         Array.Empty<DeviceVm>(),
@@ -89,10 +131,7 @@ public sealed record UiSnapshot(
         null,
         Array.Empty<ToastItem>(),
         "正在初始化…",
-        0,
-        null,
-        0,
-        0);
+        LiveMirrorVm.Empty);
 }
 
 public sealed record ExportVm(

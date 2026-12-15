@@ -98,6 +98,18 @@ foreach ($required in @('tools/adb/adb.exe', 'tools/adb/AdbWinApi.dll', 'tools/a
     if (!(Test-Path -LiteralPath (Join-Path $payload $required))) { throw "Bundled ADB asset missing: $required" }
 }
 
+# 预置 scrcpy-server 5.1（实时硬解投屏与低延迟触控反控）
+$scrcpyVendor = Join-Path $repoRoot 'packaging/vendor/scrcpy'
+if (!(Test-Path -LiteralPath (Join-Path $scrcpyVendor 'scrcpy-server'))) {
+    throw "Bundled scrcpy directory is missing scrcpy-server: $scrcpyVendor"
+}
+$scrcpyDest = Join-Path $payload 'tools/scrcpy'
+$null = New-Item -ItemType Directory -Path $scrcpyDest -Force
+Copy-Item -Path (Join-Path $scrcpyVendor '*') -Destination $scrcpyDest -Recurse -Force
+foreach ($required in @('tools/scrcpy/scrcpy-server', 'tools/scrcpy/LICENSE.txt')) {
+    if (!(Test-Path -LiteralPath (Join-Path $payload $required))) { throw "Bundled scrcpy asset missing: $required" }
+}
+
 Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination (Join-Path $payload 'LICENSE.txt') -Force
 $sourceRevision = & git -C $repoRoot rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Cannot determine source revision.' }

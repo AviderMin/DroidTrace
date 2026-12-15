@@ -2,6 +2,7 @@ using DroidTrace.Core.Adb;
 using DroidTrace.Core.Capture;
 using DroidTrace.Core.Packager;
 using DroidTrace.Core.Privilege;
+using DroidTrace.Core.Scrcpy;
 
 namespace DroidTrace.Cli;
 
@@ -72,12 +73,34 @@ public sealed record CliShellDto(
     string Command,
     string Output);
 
-/// <summary>Agent phone-use 操作结果（点按/滑动/按键/文本）。</summary>
+/// <summary>Agent phone-use 操作结果（点按/长按/滑动/滚动/按键/文本）。</summary>
 public sealed record CliPhoneUseDto(
     int TransportId,
     string Serial,
     string Action,
-    string? Output);
+    string? Output,
+    string Transport = "adb-input");
+
+public sealed record CliUiTreeDto(
+    int TransportId,
+    string Serial,
+    int ScreenWidth,
+    int ScreenHeight,
+    int NodeCount,
+    IReadOnlyList<UiNodeInfo> Nodes);
+
+public sealed record CliMirrorStatusDto(
+    bool DesktopRunning,
+    bool AgentControlEnabled,
+    int? TransportId,
+    string? Serial,
+    bool IsStreaming,
+    bool IsHardware,
+    bool HasControl,
+    int Width,
+    int Height,
+    double Fps,
+    string? Decoder);
 
 public sealed record CliTcpIpDto(
     int TransportId,
@@ -110,10 +133,14 @@ public interface IDroidTraceEngine
         string? outZipPath,
         CancellationToken ct = default);
     Task<CliShellDto> RunShellAsync(string? deviceSelector, string command, CancellationToken ct = default);
-    Task<CliPhoneUseDto> TapAsync(string? deviceSelector, int x, int y, CancellationToken ct = default);
-    Task<CliPhoneUseDto> SwipeAsync(string? deviceSelector, int x1, int y1, int x2, int y2, int durationMs = 300, CancellationToken ct = default);
+    Task<CliPhoneUseDto> TapAsync(string? deviceSelector, int x, int y, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default);
+    Task<CliPhoneUseDto> LongPressAsync(string? deviceSelector, int x, int y, int durationMs = 650, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default);
+    Task<CliPhoneUseDto> SwipeAsync(string? deviceSelector, int x1, int y1, int x2, int y2, int durationMs = 300, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default);
+    Task<CliPhoneUseDto> ScrollAsync(string? deviceSelector, int x, int y, double deltaX, double deltaY, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default);
     Task<CliPhoneUseDto> KeyEventAsync(string? deviceSelector, int keyCode, CancellationToken ct = default);
     Task<CliPhoneUseDto> InputTextAsync(string? deviceSelector, string text, CancellationToken ct = default);
+    Task<CliUiTreeDto> GetUiTreeAsync(string? deviceSelector, CancellationToken ct = default);
+    Task<CliMirrorStatusDto> GetMirrorStatusAsync(string? deviceSelector, CancellationToken ct = default);
     Task<CliPerfDto> GetPerfSnapshotAsync(
         string? deviceSelector,
         int samples = 1,
@@ -130,8 +157,13 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
 {
     private static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
     private readonly AdbClient _adb;
+    private readonly AgentBridgeClient? _bridge;
 
-    public DroidTraceEngine(AdbClient? adb = null) => _adb = adb ?? new AdbClient();
+    public DroidTraceEngine(AdbClient? adb = null, AgentBridgeClient? bridge = null)
+    {
+        _adb = adb ?? new AdbClient();
+        _bridge = bridge ?? (adb is null ? new AgentBridgeClient() : null);
+    }
 
     public static string DefaultExportDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -300,9 +332,16 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
         return new CliScreenshotDto(dev.TransportId, dev.Serial, target, new FileInfo(target).Length);
     }
 
-    /// <summary>截取当前屏幕 PNG 原始字节（供 MCP 直接返回图像给 Agent 观察）。</summary>
+    /// <summary>截取当前屏幕 PNG 原始字节（桌面端活跃投屏时优先零等待读 GPU 帧，否则回退 ADB screencap）。</summary>
     public async Task<byte[]> GetScreenPngAsync(string? deviceSelector, CancellationToken ct = default)
     {
+        if (_bridge is not null)
+        {
+            var frame = await _bridge.TryGetScreenAsync(deviceSelector, ct).ConfigureAwait(false);
+            if (frame is { Png.Length: > 8 })
+                return frame.Png;
+        }
+
         var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
         var stream = await _adb.ExecOutAsync(dev.TransportId, "screencap -p", ct).ConfigureAwait(false);
         await using (stream.ConfigureAwait(false))
@@ -451,23 +490,78 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
         return new CliShellDto(dev.TransportId, dev.Serial, command, output);
     }
 
-    public async Task<CliPhoneUseDto> TapAsync(string? deviceSelector, int x, int y, CancellationToken ct = default)
+    public async Task<CliPhoneUseDto> TapAsync(
+        string? deviceSelector, int x, int y, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default)
     {
+        if (_bridge is not null)
+        {
+            var r = await _bridge.TryExecuteActionAsync(new { device = deviceSelector, action = "tap", x, y, coordWidth, coordHeight }, ct).ConfigureAwait(false);
+            if (r is not null)
+                return new CliPhoneUseDto(r.TransportId, r.Serial, r.Action, r.Output, r.Transport);
+        }
+
         var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
         var output = await _adb.TapAsync(dev.TransportId, x, y, ct).ConfigureAwait(false);
         return new CliPhoneUseDto(dev.TransportId, dev.Serial, "tap", output);
     }
 
-    public async Task<CliPhoneUseDto> SwipeAsync(
-        string? deviceSelector, int x1, int y1, int x2, int y2, int durationMs = 300, CancellationToken ct = default)
+    public async Task<CliPhoneUseDto> LongPressAsync(
+        string? deviceSelector, int x, int y, int durationMs = 650, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default)
     {
+        var dur = Math.Clamp(durationMs, 200, 5000);
+        if (_bridge is not null)
+        {
+            var r = await _bridge.TryExecuteActionAsync(new { device = deviceSelector, action = "long_press", x, y, durationMs = dur, coordWidth, coordHeight }, ct).ConfigureAwait(false);
+            if (r is not null)
+                return new CliPhoneUseDto(r.TransportId, r.Serial, r.Action, r.Output, r.Transport);
+        }
+
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var output = await _adb.SwipeAsync(dev.TransportId, x, y, x, y, dur, ct).ConfigureAwait(false);
+        return new CliPhoneUseDto(dev.TransportId, dev.Serial, "long_press", output);
+    }
+
+    public async Task<CliPhoneUseDto> SwipeAsync(
+        string? deviceSelector, int x1, int y1, int x2, int y2, int durationMs = 300, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default)
+    {
+        if (_bridge is not null)
+        {
+            var r = await _bridge.TryExecuteActionAsync(new { device = deviceSelector, action = "swipe", x1, y1, x2, y2, durationMs, coordWidth, coordHeight }, ct).ConfigureAwait(false);
+            if (r is not null)
+                return new CliPhoneUseDto(r.TransportId, r.Serial, r.Action, r.Output, r.Transport);
+        }
+
         var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
         var output = await _adb.SwipeAsync(dev.TransportId, x1, y1, x2, y2, durationMs, ct).ConfigureAwait(false);
         return new CliPhoneUseDto(dev.TransportId, dev.Serial, "swipe", output);
     }
 
+    public async Task<CliPhoneUseDto> ScrollAsync(
+        string? deviceSelector, int x, int y, double deltaX, double deltaY, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default)
+    {
+        if (_bridge is not null)
+        {
+            var r = await _bridge.TryExecuteActionAsync(new { device = deviceSelector, action = "scroll", x, y, deltaX, deltaY, coordWidth, coordHeight }, ct).ConfigureAwait(false);
+            if (r is not null)
+                return new CliPhoneUseDto(r.TransportId, r.Serial, r.Action, r.Output, r.Transport);
+        }
+
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var dx = (int)Math.Round(Math.Clamp(deltaX, -1, 1) * 350);
+        var dy = (int)Math.Round(Math.Clamp(deltaY, -1, 1) * 550);
+        var output = await _adb.SwipeAsync(dev.TransportId, x, y, Math.Max(0, x + dx), Math.Max(0, y + dy), 260, ct).ConfigureAwait(false);
+        return new CliPhoneUseDto(dev.TransportId, dev.Serial, "scroll", output);
+    }
+
     public async Task<CliPhoneUseDto> KeyEventAsync(string? deviceSelector, int keyCode, CancellationToken ct = default)
     {
+        if (_bridge is not null)
+        {
+            var r = await _bridge.TryExecuteActionAsync(new { device = deviceSelector, action = "key_event", keyCode }, ct).ConfigureAwait(false);
+            if (r is not null)
+                return new CliPhoneUseDto(r.TransportId, r.Serial, r.Action, r.Output, r.Transport);
+        }
+
         var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
         var output = await _adb.KeyEventAsync(dev.TransportId, keyCode, ct).ConfigureAwait(false);
         return new CliPhoneUseDto(dev.TransportId, dev.Serial, "key_event", output);
@@ -475,9 +569,99 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
 
     public async Task<CliPhoneUseDto> InputTextAsync(string? deviceSelector, string text, CancellationToken ct = default)
     {
+        if (_bridge is not null)
+        {
+            var r = await _bridge.TryExecuteActionAsync(new { device = deviceSelector, action = "input_text", text }, ct).ConfigureAwait(false);
+            if (r is not null)
+                return new CliPhoneUseDto(r.TransportId, r.Serial, r.Action, r.Output, r.Transport);
+        }
+
         var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
         var output = await _adb.InputTextAsync(dev.TransportId, text, ct).ConfigureAwait(false);
         return new CliPhoneUseDto(dev.TransportId, dev.Serial, "input_text", output);
+    }
+
+    public async Task<CliUiTreeDto> GetUiTreeAsync(string? deviceSelector, CancellationToken ct = default)
+    {
+        if (_bridge is not null)
+        {
+            var raw = await _bridge.TryGetUiTreeAsync(deviceSelector, ct).ConfigureAwait(false);
+            if (raw is { ValueKind: System.Text.Json.JsonValueKind.Object } obj)
+            {
+                var dto = System.Text.Json.JsonSerializer.Deserialize<CliUiTreeDto>(
+                    obj.GetRawText(),
+                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                if (dto is not null)
+                    return dto;
+            }
+        }
+
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var xml = await _adb.ShellAsync(
+            dev.TransportId,
+            "uiautomator dump /data/local/tmp/dt_uidump.xml >/dev/null 2>&1 && cat /data/local/tmp/dt_uidump.xml && rm -f /data/local/tmp/dt_uidump.xml",
+            ct).ConfigureAwait(false);
+        var (w, h) = await GetPhysicalSizeAsync(dev.TransportId, ct).ConfigureAwait(false);
+        var nodes = UiTreeParser.Parse(xml, maxNodes: 200);
+        return new CliUiTreeDto(dev.TransportId, dev.Serial, w, h, nodes.Count, nodes);
+    }
+
+    public async Task<CliMirrorStatusDto> GetMirrorStatusAsync(string? deviceSelector, CancellationToken ct = default)
+    {
+        if (_bridge is not null)
+        {
+            var status = await _bridge.TryGetStatusAsync(deviceSelector, ct).ConfigureAwait(false);
+            if (status is { ValueKind: System.Text.Json.JsonValueKind.Object } obj)
+            {
+                var enabled = obj.TryGetProperty("agentControlEnabled", out var ac) && ac.GetBoolean();
+                int? tid = null;
+                string? serial = null;
+                if (obj.TryGetProperty("device", out var devEl) && devEl.ValueKind == System.Text.Json.JsonValueKind.Object)
+                {
+                    if (devEl.TryGetProperty("transportId", out var t)) tid = t.GetInt32();
+                    if (devEl.TryGetProperty("serial", out var s)) serial = s.GetString();
+                }
+
+                bool streaming = false, hw = false, hasCtrl = false;
+                int w = 0, h = 0;
+                double fps = 0;
+                string? decoder = null;
+                if (obj.TryGetProperty("mirror", out var mirEl) && mirEl.ValueKind == System.Text.Json.JsonValueKind.Object)
+                {
+                    if (mirEl.TryGetProperty("isStreaming", out var p1)) streaming = p1.GetBoolean();
+                    if (mirEl.TryGetProperty("isHardware", out var p2)) hw = p2.GetBoolean();
+                    if (mirEl.TryGetProperty("hasControl", out var p3)) hasCtrl = p3.GetBoolean();
+                    if (mirEl.TryGetProperty("width", out var p4)) w = p4.GetInt32();
+                    if (mirEl.TryGetProperty("height", out var p5)) h = p5.GetInt32();
+                    if (mirEl.TryGetProperty("fps", out var p6)) fps = p6.GetDouble();
+                    if (mirEl.TryGetProperty("decoder", out var p7)) decoder = p7.GetString();
+                }
+
+                return new CliMirrorStatusDto(true, enabled, tid, serial, streaming, hw, hasCtrl, w, h, fps, decoder);
+            }
+        }
+
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var (pw, ph) = await GetPhysicalSizeAsync(dev.TransportId, ct).ConfigureAwait(false);
+        return new CliMirrorStatusDto(false, true, dev.TransportId, dev.Serial, false, false, false, pw, ph, 0, null);
+    }
+
+    private async Task<(int W, int H)> GetPhysicalSizeAsync(int tid, CancellationToken ct)
+    {
+        try
+        {
+            var raw = await _adb.ShellAsync(tid, "wm size", ct).ConfigureAwait(false);
+            foreach (var line in raw.Split('\n', StringSplitOptions.RemoveEmptyEntries).Reverse())
+            {
+                var colon = line.LastIndexOf(':');
+                if (colon < 0) continue;
+                var parts = line[(colon + 1)..].Trim().Split('x');
+                if (parts.Length == 2 && int.TryParse(parts[0], out var w) && int.TryParse(parts[1], out var h) && w > 0 && h > 0)
+                    return (w, h);
+            }
+        }
+        catch { }
+        return (1080, 2400);
     }
 
     public async Task<CliPerfDto> GetPerfSnapshotAsync(

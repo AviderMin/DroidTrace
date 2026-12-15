@@ -34,17 +34,30 @@ public sealed class CliAndMcpTests
         public Task<CliShellDto> RunShellAsync(string? deviceSelector, string command, CancellationToken ct = default)
             => Task.FromResult(new CliShellDto(7, "SN123", command, "ok"));
 
-        public Task<CliPhoneUseDto> TapAsync(string? deviceSelector, int x, int y, CancellationToken ct = default)
-            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "tap", $"{x},{y}"));
+        public Task<CliPhoneUseDto> TapAsync(string? deviceSelector, int x, int y, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default)
+            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "tap", $"{x},{y}", "scrcpy-control"));
 
-        public Task<CliPhoneUseDto> SwipeAsync(string? deviceSelector, int x1, int y1, int x2, int y2, int durationMs = 300, CancellationToken ct = default)
-            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "swipe", $"{x1},{y1}->{x2},{y2} {durationMs}ms"));
+        public Task<CliPhoneUseDto> LongPressAsync(string? deviceSelector, int x, int y, int durationMs = 650, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default)
+            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "long_press", $"{x},{y} {durationMs}ms", "scrcpy-control"));
+
+        public Task<CliPhoneUseDto> SwipeAsync(string? deviceSelector, int x1, int y1, int x2, int y2, int durationMs = 300, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default)
+            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "swipe", $"{x1},{y1}->{x2},{y2} {durationMs}ms", "scrcpy-control"));
+
+        public Task<CliPhoneUseDto> ScrollAsync(string? deviceSelector, int x, int y, double deltaX, double deltaY, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default)
+            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "scroll", $"{x},{y} {deltaX},{deltaY}", "scrcpy-control"));
 
         public Task<CliPhoneUseDto> KeyEventAsync(string? deviceSelector, int keyCode, CancellationToken ct = default)
-            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "key_event", keyCode.ToString()));
+            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "key_event", keyCode.ToString(), "scrcpy-control"));
 
         public Task<CliPhoneUseDto> InputTextAsync(string? deviceSelector, string text, CancellationToken ct = default)
-            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "input_text", text));
+            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "input_text", text, "scrcpy-control"));
+
+        public Task<CliUiTreeDto> GetUiTreeAsync(string? deviceSelector, CancellationToken ct = default)
+            => Task.FromResult(new CliUiTreeDto(7, "SN123", 1080, 2400, 1,
+                [new DroidTrace.Core.Scrcpy.UiNodeInfo("设置", null, "com.android.settings:id/title", "TextView", true, true, false, 100, 200, 300, 280, 200, 240)]));
+
+        public Task<CliMirrorStatusDto> GetMirrorStatusAsync(string? deviceSelector, CancellationToken ct = default)
+            => Task.FromResult(new CliMirrorStatusDto(true, true, 7, "SN123", true, true, true, 720, 1600, 59.8, "HW-MFT#0"));
 
         public Task<CliPerfDto> GetPerfSnapshotAsync(string? deviceSelector, int samples = 1, int intervalSeconds = 1, CancellationToken ct = default)
             => Task.FromResult(new CliPerfDto(
@@ -102,6 +115,18 @@ public sealed class CliAndMcpTests
         Assert.AreEqual(3, perf.Samples);
         Assert.IsTrue(perf.Json);
 
+        var tap = (CliCommand.Tap)CliParser.Parse(["tap", "-d", "7", "360", "800", "--json"]);
+        Assert.AreEqual(360, tap.X);
+        Assert.AreEqual(800, tap.Y);
+        Assert.IsTrue(tap.Json);
+
+        var scroll = (CliCommand.Scroll)CliParser.Parse(["scroll", "500", "900", "-0.6"]);
+        Assert.AreEqual(500, scroll.X);
+        Assert.AreEqual(-0.6, scroll.DeltaY, 0.001);
+
+        Assert.IsInstanceOfType<CliCommand.UiTree>(CliParser.Parse(["ui-tree", "--json"]));
+        Assert.IsInstanceOfType<CliCommand.MirrorStatus>(CliParser.Parse(["mirror-status"]));
+
         Assert.ThrowsExactly<ArgumentException>(() => CliParser.Parse(["unknowncmd"]));
     }
 
@@ -135,7 +160,7 @@ public sealed class CliAndMcpTests
 
         using var listDoc = JsonDocument.Parse(lines[2]);
         var tools = listDoc.RootElement.GetProperty("result").GetProperty("tools");
-        Assert.AreEqual(17, tools.GetArrayLength());
+        Assert.AreEqual(21, tools.GetArrayLength());
 
         using var callDoc = JsonDocument.Parse(lines[3]);
         Assert.IsFalse(callDoc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
@@ -229,5 +254,23 @@ public sealed class CliAndMcpTests
         Assert.AreEqual("image", content[0].GetProperty("type").GetString());
         Assert.AreEqual("image/png", content[0].GetProperty("mimeType").GetString());
         Assert.AreEqual(Convert.ToBase64String(new byte[] { 1, 2, 3 }), content[0].GetProperty("data").GetString());
+    }
+
+    [TestMethod]
+    public async Task McpServer_AgentMirrorAndUiTreeTools_Succeed()
+    {
+        var server = new McpServer(new FakeEngine());
+        var treeResp = await server.ProcessLineAsync("""{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"get_ui_tree","arguments":{}}}""");
+        var statusResp = await server.ProcessLineAsync("""{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"get_mirror_status","arguments":{}}}""");
+        var lpResp = await server.ProcessLineAsync("""{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"long_press","arguments":{"x":120,"y":340,"durationMs":800}}}""");
+        var scrollResp = await server.ProcessLineAsync("""{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"scroll","arguments":{"x":200,"y":400,"deltaY":-0.5}}}""");
+
+        using var treeDoc = JsonDocument.Parse(treeResp!);
+        var treeText = treeDoc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
+        StringAssert.Contains(treeText, "设置");
+        StringAssert.Contains(treeText, "com.android.settings:id/title");
+        StringAssert.Contains(statusResp!, "HW-MFT#0");
+        StringAssert.Contains(lpResp!, "800ms");
+        StringAssert.Contains(scrollResp!, "scroll");
     }
 }

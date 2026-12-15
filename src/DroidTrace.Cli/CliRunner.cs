@@ -14,6 +14,14 @@ public abstract record CliCommand
     public sealed record Capture(string? Device, int DurationSeconds, CapturePreset Preset, bool Redact, string? OutZipPath, bool Json) : CliCommand;
     public sealed record Shell(string? Device, string Command, bool Json) : CliCommand;
     public sealed record Perf(string? Device, int Samples, bool Json) : CliCommand;
+    public sealed record Tap(string? Device, int X, int Y, bool Json) : CliCommand;
+    public sealed record LongPress(string? Device, int X, int Y, int DurationMs, bool Json) : CliCommand;
+    public sealed record Swipe(string? Device, int X1, int Y1, int X2, int Y2, int DurationMs, bool Json) : CliCommand;
+    public sealed record Scroll(string? Device, int X, int Y, double DeltaX, double DeltaY, bool Json) : CliCommand;
+    public sealed record Key(string? Device, int KeyCode, bool Json) : CliCommand;
+    public sealed record Text(string? Device, string Value, bool Json) : CliCommand;
+    public sealed record UiTree(string? Device, bool Json) : CliCommand;
+    public sealed record MirrorStatus(string? Device, bool Json) : CliCommand;
     public sealed record WirelessDiscover(bool Json) : CliCommand;
     public sealed record WirelessConnect(string Host, int Port, bool Json) : CliCommand;
     public sealed record WirelessDisconnect(string Host, int Port, bool Json) : CliCommand;
@@ -49,6 +57,14 @@ public static class CliParser
             "capture" => ParseCapture(args, json),
             "shell" => ParseShell(args, json),
             "perf" => ParsePerf(args, json),
+            "tap" => ParseTap(args, json),
+            "long-press" => ParseLongPress(args, json),
+            "swipe" => ParseSwipe(args, json),
+            "scroll" => ParseScroll(args, json),
+            "key" => ParseKey(args, json),
+            "text" => ParseText(args, json),
+            "ui-tree" => new CliCommand.UiTree(GetOpt(args, "--device", "-d"), json),
+            "mirror-status" => new CliCommand.MirrorStatus(GetOpt(args, "--device", "-d"), json),
             "wireless" => ParseWireless(args, json),
             _ => throw new ArgumentException($"未知子命令：{args[0]}（运行 --help 查看可用命令）"),
         };
@@ -110,6 +126,66 @@ public static class CliParser
         if (samplesStr is not null && (!int.TryParse(samplesStr, out samples) || samples < 1))
             throw new ArgumentException($"无效的 --samples 次数：{samplesStr}");
         return new CliCommand.Perf(device, samples, json);
+    }
+
+    private static CliCommand.Tap ParseTap(string[] args, bool json)
+    {
+        var pos = ExtractPositionals(args, 1);
+        if (pos.Count < 2 || !int.TryParse(pos[0], out var x) || !int.TryParse(pos[1], out var y))
+            throw new ArgumentException("tap 需要提供两个整数坐标：droidtrace tap <x> <y>");
+        return new CliCommand.Tap(GetOpt(args, "--device", "-d"), x, y, json);
+    }
+
+    private static CliCommand.LongPress ParseLongPress(string[] args, bool json)
+    {
+        var pos = ExtractPositionals(args, 1);
+        if (pos.Count < 2 || !int.TryParse(pos[0], out var x) || !int.TryParse(pos[1], out var y))
+            throw new ArgumentException("long-press 需要提供坐标：droidtrace long-press <x> <y> [ms]");
+        var dur = pos.Count >= 3 && int.TryParse(pos[2], out var d) ? d : 650;
+        return new CliCommand.LongPress(GetOpt(args, "--device", "-d"), x, y, dur, json);
+    }
+
+    private static CliCommand.Swipe ParseSwipe(string[] args, bool json)
+    {
+        var pos = ExtractPositionals(args, 1);
+        if (pos.Count < 4
+            || !int.TryParse(pos[0], out var x1) || !int.TryParse(pos[1], out var y1)
+            || !int.TryParse(pos[2], out var x2) || !int.TryParse(pos[3], out var y2))
+        {
+            throw new ArgumentException("swipe 需要提供起止坐标：droidtrace swipe <x1> <y1> <x2> <y2> [ms]");
+        }
+        var dur = pos.Count >= 5 && int.TryParse(pos[4], out var d) ? d : 300;
+        return new CliCommand.Swipe(GetOpt(args, "--device", "-d"), x1, y1, x2, y2, dur, json);
+    }
+
+    private static CliCommand.Scroll ParseScroll(string[] args, bool json)
+    {
+        var pos = ExtractPositionals(args, 1);
+        if (pos.Count < 3
+            || !int.TryParse(pos[0], out var x) || !int.TryParse(pos[1], out var y)
+            || !double.TryParse(pos[2], System.Globalization.CultureInfo.InvariantCulture, out var dy))
+        {
+            throw new ArgumentException("scroll 需要提供坐标与滚动量：droidtrace scroll <x> <y> <deltaY> [deltaX]");
+        }
+        var dx = pos.Count >= 4 && double.TryParse(pos[3], System.Globalization.CultureInfo.InvariantCulture, out var parsedDx) ? parsedDx : 0;
+        return new CliCommand.Scroll(GetOpt(args, "--device", "-d"), x, y, dx, dy, json);
+    }
+
+    private static CliCommand.Key ParseKey(string[] args, bool json)
+    {
+        var pos = ExtractPositionals(args, 1);
+        if (pos.Count < 1 || !int.TryParse(pos[0], out var kc))
+            throw new ArgumentException("key 需要提供整数 Android KeyCode：droidtrace key <keycode>（如 3=HOME, 4=BACK）");
+        return new CliCommand.Key(GetOpt(args, "--device", "-d"), kc, json);
+    }
+
+    private static CliCommand.Text ParseText(string[] args, bool json)
+    {
+        var pos = ExtractPositionals(args, 1);
+        var joined = string.Join(' ', pos);
+        if (string.IsNullOrEmpty(joined))
+            throw new ArgumentException("text 不能为空：droidtrace text \"hello\"");
+        return new CliCommand.Text(GetOpt(args, "--device", "-d"), joined, json);
     }
 
     private static CliCommand ParseWireless(string[] args, bool json)
@@ -223,6 +299,14 @@ DroidTrace CLI & MCP Server — Android 系统级抓包与 AI 控制工具
                      [-p max|crash|system]         [--no-redact] [-o <zip>] [--json]
   droidtrace shell [-d <id>] <command> [--json]    在设备上执行 ADB shell 命令
   droidtrace perf [-d <id>] [-n <次数>] [--json]   采样 FPS 帧率与 CPU / GPU / DDR 频率
+  droidtrace tap [-d <id>] <x> <y> [--json]        点按手机屏幕（桌面投屏活跃时直走 scrcpy）
+  droidtrace long-press [-d <id>] <x> <y> [ms]     长按手机屏幕
+  droidtrace swipe [-d <id>] <x1> <y1> <x2> <y2> [ms] 滑动屏幕
+  droidtrace scroll [-d <id>] <x> <y> <dy> [dx]    滚动屏幕（-1.0~1.0）
+  droidtrace key [-d <id>] <keycode> [--json]      发送按键（3=HOME, 4=BACK, 66=ENTER）
+  droidtrace text [-d <id>] <text> [--json]        输入文本（投屏活跃时支持中文粘贴）
+  droidtrace ui-tree [-d <id>] [--json]            导出当前页面 UI 控件树与中心坐标
+  droidtrace mirror-status [-d <id>] [--json]      查看桌面端实时投屏与 Agent 接入状态
   droidtrace wireless discover [--json]            局域网 mDNS 发现无线调试设备
   droidtrace wireless connect <ip[:port]>          直连无线 ADB
   droidtrace wireless disconnect <ip[:port]>       断开无线 ADB
@@ -351,6 +435,72 @@ DroidTrace CLI & MCP Server — Android 系统级抓包与 AI 控制工具
                             ? $"DDR：均值 {st.AvgDdr:0.#} {st.DdrUnit ?? string.Empty} / 峰值 {st.PeakDdr:0.#} {st.DdrUnit ?? string.Empty}".TrimEnd()
                             : "DDR：—").ConfigureAwait(false);
                     }
+                    return 0;
+                }
+
+                case CliCommand.Tap c:
+                {
+                    var r = await engine.TapAsync(c.Device, c.X, c.Y, null, null, ct).ConfigureAwait(false);
+                    await stdout.WriteLineAsync(c.Json ? JsonSerializer.Serialize(r, PrettyJson) : $"tap({c.X},{c.Y}) via {r.Transport}").ConfigureAwait(false);
+                    return 0;
+                }
+
+                case CliCommand.LongPress c:
+                {
+                    var r = await engine.LongPressAsync(c.Device, c.X, c.Y, c.DurationMs, null, null, ct).ConfigureAwait(false);
+                    await stdout.WriteLineAsync(c.Json ? JsonSerializer.Serialize(r, PrettyJson) : $"long_press({c.X},{c.Y}, {c.DurationMs}ms) via {r.Transport}").ConfigureAwait(false);
+                    return 0;
+                }
+
+                case CliCommand.Swipe c:
+                {
+                    var r = await engine.SwipeAsync(c.Device, c.X1, c.Y1, c.X2, c.Y2, c.DurationMs, null, null, ct).ConfigureAwait(false);
+                    await stdout.WriteLineAsync(c.Json ? JsonSerializer.Serialize(r, PrettyJson) : $"swipe({c.X1},{c.Y1}->{c.X2},{c.Y2}, {c.DurationMs}ms) via {r.Transport}").ConfigureAwait(false);
+                    return 0;
+                }
+
+                case CliCommand.Scroll c:
+                {
+                    var r = await engine.ScrollAsync(c.Device, c.X, c.Y, c.DeltaX, c.DeltaY, null, null, ct).ConfigureAwait(false);
+                    await stdout.WriteLineAsync(c.Json ? JsonSerializer.Serialize(r, PrettyJson) : $"scroll({c.X},{c.Y}, dy={c.DeltaY}) via {r.Transport}").ConfigureAwait(false);
+                    return 0;
+                }
+
+                case CliCommand.Key c:
+                {
+                    var r = await engine.KeyEventAsync(c.Device, c.KeyCode, ct).ConfigureAwait(false);
+                    await stdout.WriteLineAsync(c.Json ? JsonSerializer.Serialize(r, PrettyJson) : $"key({c.KeyCode}) via {r.Transport}").ConfigureAwait(false);
+                    return 0;
+                }
+
+                case CliCommand.Text c:
+                {
+                    var r = await engine.InputTextAsync(c.Device, c.Value, ct).ConfigureAwait(false);
+                    await stdout.WriteLineAsync(c.Json ? JsonSerializer.Serialize(r, PrettyJson) : $"text(\"{c.Value}\") via {r.Transport}").ConfigureAwait(false);
+                    return 0;
+                }
+
+                case CliCommand.UiTree c:
+                {
+                    var tree = await engine.GetUiTreeAsync(c.Device, ct).ConfigureAwait(false);
+                    if (c.Json)
+                        await stdout.WriteLineAsync(JsonSerializer.Serialize(tree, PrettyJson)).ConfigureAwait(false);
+                    else
+                    {
+                        await stdout.WriteLineAsync($"设备 {tree.Serial} ({tree.ScreenWidth}x{tree.ScreenHeight}) · 可交互/语义节点 {tree.NodeCount} 个:").ConfigureAwait(false);
+                        foreach (var n in tree.Nodes)
+                            await stdout.WriteLineAsync($"  ({n.CenterX},{n.CenterY}) [{n.ClassName}] click={n.Clickable} text=\"{n.Text ?? ""}\" desc=\"{n.ContentDesc ?? ""}\" id={n.ResourceId ?? ""}").ConfigureAwait(false);
+                    }
+                    return 0;
+                }
+
+                case CliCommand.MirrorStatus c:
+                {
+                    var st = await engine.GetMirrorStatusAsync(c.Device, ct).ConfigureAwait(false);
+                    if (c.Json)
+                        await stdout.WriteLineAsync(JsonSerializer.Serialize(st, PrettyJson)).ConfigureAwait(false);
+                    else
+                        await stdout.WriteLineAsync($"DesktopRunning={st.DesktopRunning} Streaming={st.IsStreaming} HW={st.IsHardware} Control={st.HasControl} AgentEnabled={st.AgentControlEnabled} {st.Width}x{st.Height} {st.Fps:F1}fps").ConfigureAwait(false);
                     return 0;
                 }
 

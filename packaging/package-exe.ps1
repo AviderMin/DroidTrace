@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidatePattern('^\d+\.\d+\.\d+(\.\d+)?$')]
     [string]$Version,
     [ValidateSet('x64', 'arm64')]
@@ -121,6 +121,18 @@ try {
     Copy-Item -Path (Join-Path $adbVendor '*') -Destination $adbDest -Recurse -Force
     foreach ($required in @('tools/adb/adb.exe', 'tools/adb/AdbWinApi.dll', 'tools/adb/AdbWinUsbApi.dll', 'tools/adb/NOTICE.txt')) {
         if (!(Test-Path -LiteralPath (Join-Path $payload $required))) { throw "Bundled ADB asset missing: $required" }
+    }
+
+    # 预置 scrcpy-server 5.1（实时硬解投屏与低延迟触控反控）
+    $scrcpyVendor = Join-Path $repoRoot 'packaging/vendor/scrcpy'
+    if (!(Test-Path -LiteralPath (Join-Path $scrcpyVendor 'scrcpy-server'))) {
+        throw "Bundled scrcpy directory is missing scrcpy-server: $scrcpyVendor"
+    }
+    $scrcpyDest = Join-Path $payload 'tools/scrcpy'
+    $null = New-Item -ItemType Directory -Path $scrcpyDest -Force
+    Copy-Item -Path (Join-Path $scrcpyVendor '*') -Destination $scrcpyDest -Recurse -Force
+    foreach ($required in @('tools/scrcpy/scrcpy-server', 'tools/scrcpy/LICENSE.txt')) {
+        if (!(Test-Path -LiteralPath (Join-Path $payload $required))) { throw "Bundled scrcpy asset missing: $required" }
     }
 
     # x64 安装包附带官方签名的 Google Android USB 驱动（仅含 amd64 文件以精简体积）与提权安装脚本

@@ -19,3 +19,10 @@
 - **原始 ZIP SHA256**：`360B01D3DFB6C41621A3A64AE570DFAC2C9A40CCA1B5A1F136AE90D02F5E9E0B`
 - **`android_winusb.inf` SHA256**：`CD1EBE134E3ACE2B0C20B16CE62CA8369B1C80F497D6FA584F38DFBFC0A65ADE`
 - **分发范围**：仅内置于 **Inno Setup x64 EXE** 安装包的 `drivers/usb_driver/` 目录（APPX/MSIX 受 Windows 沙箱限制，无法自动向系统驱动存储注册 INF 内核/WinUSB 驱动）。
+
+## 3. scrcpy-server（`vendor/scrcpy/`）
+
+- **来源**：Genymobile scrcpy `v5.1`（设备端 Java/DEX 服务包）
+- **许可**：Apache License 2.0（完整许可见 `scrcpy/LICENSE.txt`）
+- **包含文件**：`scrcpy-server`、`LICENSE.txt`
+- **分发范围**：同时内置于 WinUI / CLI 输出目录、**Inno Setup EXE** 与 **APPX** 包的 `tools/scrcpy/` 目录，`ScrcpyServerLocator` 会自动识别。

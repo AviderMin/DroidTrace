@@ -15,4 +15,15 @@
     <ProjectReference Include="..\DroidTrace.Core.Packager\DroidTrace.Core.Packager.csproj" />
     <ProjectReference Include="..\DroidTrace.Core.Scrcpy\DroidTrace.Core.Scrcpy.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\..\packaging\vendor\scrcpy\scrcpy-server"
+             Link="tools\scrcpy\scrcpy-server"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\packaging\vendor\scrcpy\LICENSE.txt"
+             Link="tools\scrcpy\LICENSE.txt"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

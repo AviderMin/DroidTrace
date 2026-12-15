@@ -23,6 +23,7 @@ public sealed class McpServer
     {
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     private readonly IDroidTraceEngine _engine;
@@ -85,12 +86,26 @@ public sealed class McpServer
             }, required: ["command"])),
         new(
             "tap",
-            "在手机屏幕上点按指定像素坐标（Agent phone-use）。",
+            "在手机屏幕上点按指定坐标（桌面端投屏运行时直接走 scrcpy 毫秒级控制并实时显示 Agent 轨迹）。",
             ObjSchema(new Dictionary<string, object>
             {
                 ["device"] = StrProp("可选：transport_id 或设备序列号。"),
-                ["x"] = IntProp("横坐标像素（设备屏幕坐标系）。"),
-                ["y"] = IntProp("纵坐标像素（设备屏幕坐标系）。"),
+                ["x"] = IntProp("横坐标像素。"),
+                ["y"] = IntProp("纵坐标像素。"),
+                ["coordWidth"] = IntProp("可选：坐标系参考宽度（默认与 get_screen / 投屏分辨率一致）。"),
+                ["coordHeight"] = IntProp("可选：坐标系参考高度。"),
+            }, required: ["x", "y"])),
+        new(
+            "long_press",
+            "在手机屏幕上长按指定坐标（用于唤起菜单、拖拽或选择）。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+                ["x"] = IntProp("横坐标像素。"),
+                ["y"] = IntProp("纵坐标像素。"),
+                ["durationMs"] = IntProp("长按持续时间毫秒（200~5000，默认 650）。", 650),
+                ["coordWidth"] = IntProp("可选：坐标系参考宽度。"),
+                ["coordHeight"] = IntProp("可选：坐标系参考高度。"),
             }, required: ["x", "y"])),
         new(
             "swipe",
@@ -103,10 +118,25 @@ public sealed class McpServer
                 ["x2"] = IntProp("终点 X。"),
                 ["y2"] = IntProp("终点 Y。"),
                 ["durationMs"] = IntProp("滑动持续时间毫秒（默认 300）。", 300),
+                ["coordWidth"] = IntProp("可选：坐标系参考宽度。"),
+                ["coordHeight"] = IntProp("可选：坐标系参考高度。"),
             }, required: ["x1", "y1", "x2", "y2"])),
         new(
+            "scroll",
+            "在手机屏幕指定位置执行平滑滚动（deltaY > 0 向上滚，deltaY < 0 向下滚，范围 -1.0~1.0）。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+                ["x"] = IntProp("滚动中心 X。"),
+                ["y"] = IntProp("滚动中心 Y。"),
+                ["deltaX"] = NumProp("水平滚动量（-1.0~1.0，默认 0）。", 0),
+                ["deltaY"] = NumProp("垂直滚动量（-1.0~1.0，正数向上、负数向下，默认 -0.5）。", -0.5),
+                ["coordWidth"] = IntProp("可选：坐标系参考宽度。"),
+                ["coordHeight"] = IntProp("可选：坐标系参考高度。"),
+            }, required: ["x", "y"])),
+        new(
             "input_text",
-            "向当前聚焦的输入框注入文本（ASCII 可靠；空格自动转义）。",
+            "向当前聚焦的输入框注入文本（桌面端投屏活跃时通过 scrcpy 支持中英文及任意 Unicode 自动粘贴）。",
             ObjSchema(new Dictionary<string, object>
             {
                 ["device"] = StrProp("可选：transport_id 或设备序列号。"),
@@ -114,12 +144,26 @@ public sealed class McpServer
             }, required: ["text"])),
         new(
             "key_event",
-            "发送 Android 按键事件（如 3=HOME、4=BACK、26=POWER、66=ENTER、187=APP_SWITCH）。",
+            "发送 Android 按键事件（如 3=HOME、4=BACK、26=POWER、66=ENTER、67=DEL、187=APP_SWITCH）。",
             ObjSchema(new Dictionary<string, object>
             {
                 ["device"] = StrProp("可选：transport_id 或设备序列号。"),
                 ["keyCode"] = IntProp("Android KeyEvent 键码。"),
             }, required: ["keyCode"])),
+        new(
+            "get_ui_tree",
+            "读取当前手机界面的结构化 UI 控件树（含文本、描述、resource-id、可点击状态与精确中心点坐标 centerX/centerY），供 Agent 精准定位目标元素。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+            })),
+        new(
+            "get_mirror_status",
+            "查询桌面端实时投屏状态（是否硬解串流、分辨率、FPS、是否允许 Agent 介入操控）。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+            })),
         new(
             "get_perf_snapshot",
             "采集目标 Android 设备的实时帧率 (FPS) 与 CPU / GPU / DDR 频率快照（支持连续 N 次 1Hz 采样与均值/峰值统计）。",
@@ -336,6 +380,16 @@ public sealed class McpServer
                     GetStr(args, "device"),
                     RequireInt(args, "x"),
                     RequireInt(args, "y"),
+                    GetNullableInt(args, "coordWidth"),
+                    GetNullableInt(args, "coordHeight"),
+                    ct).ConfigureAwait(false),
+                "long_press" => await _engine.LongPressAsync(
+                    GetStr(args, "device"),
+                    RequireInt(args, "x"),
+                    RequireInt(args, "y"),
+                    GetInt(args, "durationMs", 650),
+                    GetNullableInt(args, "coordWidth"),
+                    GetNullableInt(args, "coordHeight"),
                     ct).ConfigureAwait(false),
                 "swipe" => await _engine.SwipeAsync(
                     GetStr(args, "device"),
@@ -344,6 +398,17 @@ public sealed class McpServer
                     RequireInt(args, "x2"),
                     RequireInt(args, "y2"),
                     GetInt(args, "durationMs", 300),
+                    GetNullableInt(args, "coordWidth"),
+                    GetNullableInt(args, "coordHeight"),
+                    ct).ConfigureAwait(false),
+                "scroll" => await _engine.ScrollAsync(
+                    GetStr(args, "device"),
+                    RequireInt(args, "x"),
+                    RequireInt(args, "y"),
+                    GetDouble(args, "deltaX", 0),
+                    GetDouble(args, "deltaY", -0.5),
+                    GetNullableInt(args, "coordWidth"),
+                    GetNullableInt(args, "coordHeight"),
                     ct).ConfigureAwait(false),
                 "input_text" => await _engine.InputTextAsync(
                     GetStr(args, "device"),
@@ -352,6 +417,12 @@ public sealed class McpServer
                 "key_event" => await _engine.KeyEventAsync(
                     GetStr(args, "device"),
                     RequireInt(args, "keyCode"),
+                    ct).ConfigureAwait(false),
+                "get_ui_tree" => await _engine.GetUiTreeAsync(
+                    GetStr(args, "device"),
+                    ct).ConfigureAwait(false),
+                "get_mirror_status" => await _engine.GetMirrorStatusAsync(
+                    GetStr(args, "device"),
                     ct).ConfigureAwait(false),
                 "get_perf_snapshot" => await _engine.GetPerfSnapshotAsync(
                     GetStr(args, "device"),
@@ -439,11 +510,27 @@ public sealed class McpServer
 
     private static int GetInt(JsonElement args, string key, int fallback)
     {
+        return GetNullableInt(args, key) ?? fallback;
+    }
+
+    private static int? GetNullableInt(JsonElement args, string key)
+    {
         if (args.ValueKind != JsonValueKind.Object || !args.TryGetProperty(key, out var p))
-            return fallback;
+            return null;
         if (p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var v))
             return v;
         if (p.ValueKind == JsonValueKind.String && int.TryParse(p.GetString(), out var parsed))
+            return parsed;
+        return null;
+    }
+
+    private static double GetDouble(JsonElement args, string key, double fallback)
+    {
+        if (args.ValueKind != JsonValueKind.Object || !args.TryGetProperty(key, out var p))
+            return fallback;
+        if (p.ValueKind == JsonValueKind.Number && p.TryGetDouble(out var v))
+            return v;
+        if (p.ValueKind == JsonValueKind.String && double.TryParse(p.GetString(), out var parsed))
             return parsed;
         return fallback;
     }
@@ -496,6 +583,10 @@ public sealed class McpServer
         => @default is null
             ? new { type = "integer", description }
             : new { type = "integer", description, @default = @default.Value };
+    private static object NumProp(string description, double? @default = null)
+        => @default is null
+            ? new { type = "number", description }
+            : new { type = "number", description, @default = @default.Value };
     private static object BoolProp(string description, bool @default)
         => new { type = "boolean", description, @default };
 }
