@@ -4,7 +4,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <NeutralLanguage>zh-CN</NeutralLanguage>
-    <Version>1.0.1</Version>
+    <Version>0.1.1</Version>
     <Company>AviderMin</Company>
     <Product>DroidTrace</Product>
     <Copyright>Copyright (c) DroidTrace contributors</Copyright>

@@ -28,7 +28,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging/package-appx.ps1 -
 powershell -NoProfile -ExecutionPolicy Bypass -File packaging/package-appx.ps1 -Architecture arm64
 ```
 
-- **版本解析**：省略 `-Version` 时默认读取仓库根目录 [Directory.Build.props](../Directory.Build.props) 中的 `<Version>`（当前基线为 `1.0.1`）；也可传入 `-Version 1.0.2` 或四段版本号。
+- **版本解析**：省略 `-Version` 时默认读取仓库根目录 [Directory.Build.props](../Directory.Build.props) 中的 `<Version>`（当前基线为 `0.1.1`）；也可传入 `-Version 0.1.2` 或四段版本号。
 - **重打包加速**：已完成发布且仅调整清单/签名时，可附加 `-SkipPublish`。
 - **输出位置**：
   - x64：`artifacts/appx/DroidTrace_<版本>_x64.zip`
