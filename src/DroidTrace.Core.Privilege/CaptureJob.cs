@@ -40,9 +40,6 @@ public sealed record ShellCommand(string Command) : CaptureSource;
 /// </summary>
 public sealed record TarExtractCommand(string DeviceDir, string ExtractDir) : CaptureSource;
 
-/// <summary>经 Shizuku Companion 桥接的 RPC 调用。</summary>
-public sealed record ShizukuCall(string Method, IReadOnlyDictionary<string, string>? Args = null) : CaptureSource;
-
 /// <summary>持续按秒采样的帧率与频率（FPS / CPU / GPU / DDR）流。</summary>
 public sealed record PerfStreamCommand(bool UseRoot, int IntervalSeconds = 1) : CaptureSource;
 

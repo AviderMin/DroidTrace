@@ -17,7 +17,7 @@
 DroidTrace.slnx
 ├─ src/
 │  ├─ DroidTrace.Core.Adb        # 原生 ADB 协议、设备追踪、transport_id 会话、exec-out 流
-│  ├─ DroidTrace.Core.Privilege  # ICaptureProvider + ADB/Shizuku/Root 三 Provider + 能力矩阵/探测
+│  ├─ DroidTrace.Core.Privilege  # ICaptureProvider + ADB / ADB+su(Root) 两 Provider + 能力矩阵/探测
 │  ├─ DroidTrace.Core.Capture    # Channel 管线、环形缓冲、日志解析、异常监听、时钟对齐、打点
 │  ├─ DroidTrace.Core.Scrcpy     # scrcpy 5.1 生命周期、启动参数、输入注入模型（硬解 TODO）
 │  ├─ DroidTrace.Core.Packager   # 流式脱敏、summary.md、manifest.json、异步 ZIP 归档
@@ -58,7 +58,7 @@ $env:DROIDTRACE_ADB = "D:\Applications\Android-SDK\platform-tools\adb.exe"
 ## 已实现（含单测）
 
 - **Core.Adb**：请求帧编解码、`host:devices-l`/`host:track-devices-l` 解析、`transport_id` 路由、`exec-out` 二进制流、按需启动 adb server。
-- **Core.Privilege**：三模式能力矩阵（ADB / Shizuku / Root，Root 与 Shizuku-Root 自动升级）、运行时权限探测、三种 Provider 的采集计划。
+- **Core.Privilege**：两模式能力矩阵（ADB / Root(ADB+su)）、运行时权限探测、两种 Provider 的采集计划。
 - **Core.Capture**：`RingBuffer<T>`、threadtime 行解析、异常正则扫描、时钟对齐、时间轴打点、`ChannelFileWriter` 有界落盘、`CaptureRunner` 执行采集计划。
 - **Core.Packager**：手机号/公网 IP/IMEI/OAID/Bearer Token 流式脱敏、`summary.md`、`manifest.json`（SHA256）、流式 ZIP。
 - **Core.Scrcpy**：scrcpy 5.1 服务器参数与启动命令、server 推送/启动/清理、输入事件模型。
@@ -67,7 +67,6 @@ $env:DROIDTRACE_ADB = "D:\Applications\Android-SDK\platform-tools\adb.exe"
 
 - 投屏视频流接收与 **MediaFoundation / FFmpeg + D3D11 硬解**、`SwapChainPanel` 零拷贝渲染。
 - 录制时把 H.264/H.265 流 **Remux 为 MP4**、时钟对齐联动、分段 `screenrecord` 降级。
-- Shizuku **Companion App 桥接**（`IShizukuBridge` 的真实 WebSocket/TCP 实现）。
 - 多设备 `DeviceSessionContext` 编排、进程/残留清理钩子的 UI 接线。
 - 界面绑定真实设备发现/采集进度、日志虚拟化列表与 SwapChainPanel 宿主、F9 全局快捷键。
 

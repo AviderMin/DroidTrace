@@ -135,14 +135,14 @@ public sealed class PerfMetricsTests
         var client = new AdbClient();
 
         var adbPlan = new AdbProvider(client, 1)
-            .BuildPlan(CapabilityMatrix.Build(CaptureMode.Adb, new DevicePrivilegeFacts(false, false, false)));
+            .BuildPlan(CapabilityMatrix.Build(CaptureMode.Adb, new DevicePrivilegeFacts(false)));
         var adbPerf = adbPlan.Jobs.Single(j => j.Id == "perf_metrics");
         Assert.AreEqual(CaptureKind.PerfMetrics, adbPerf.Kind);
         Assert.AreEqual("perf/perf_metrics.csv", adbPerf.RelativePath);
         Assert.IsFalse(((PerfStreamCommand)adbPerf.Source).UseRoot);
 
         var rootPlan = new AdbSuProvider(client, 1)
-            .BuildPlan(CapabilityMatrix.Build(CaptureMode.Root, new DevicePrivilegeFacts(true, false, false)));
+            .BuildPlan(CapabilityMatrix.Build(CaptureMode.Root, new DevicePrivilegeFacts(true)));
         var rootPerfJobs = rootPlan.Jobs.Where(j => j.Id == "perf_metrics").ToArray();
         Assert.AreEqual(1, rootPerfJobs.Length);
         Assert.IsTrue(((PerfStreamCommand)rootPerfJobs[0].Source).UseRoot);

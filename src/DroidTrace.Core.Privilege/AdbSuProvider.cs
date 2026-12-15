@@ -18,7 +18,7 @@ public sealed class AdbSuProvider : ICaptureProvider
 
     public async Task<CaptureCapabilities> ProbeAsync(CancellationToken ct = default)
     {
-        var facts = await CapabilityProbe.DetectAsync(_client, _transportId, null, ct).ConfigureAwait(false);
+        var facts = await CapabilityProbe.DetectAsync(_client, _transportId, ct).ConfigureAwait(false);
         return CapabilityMatrix.Build(CaptureMode.Root, facts);
     }
 

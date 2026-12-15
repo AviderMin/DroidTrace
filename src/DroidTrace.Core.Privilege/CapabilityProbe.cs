@@ -108,26 +108,13 @@ public static class CapabilityProbe
         return singleLine.Length > 140 ? singleLine[..140] + "…" : singleLine;
     }
 
-    /// <summary>运行时探测：主动尝试 id -u / su 判断 root；桥接可用则 shizuku 可用。</summary>
+    /// <summary>运行时探测：主动尝试 id -u / su 判断 root。</summary>
     public static async Task<DevicePrivilegeFacts> DetectAsync(
         AdbClient client,
         int transportId,
-        IShizukuBridge? bridge,
         CancellationToken ct = default)
     {
         var rootResult = await ProbeRootAsync(client, transportId, null, ct).ConfigureAwait(false);
-        var hasRoot = rootResult.Status == RootProbeStatus.Granted;
-
-        var shizukuAvailable = bridge is not null && await SafeConnectAsync(bridge, ct).ConfigureAwait(false);
-
-        // Shizuku 是否以 root 身份运行应由实际启动身份决定（调用方传入），
-        // 不能仅凭设备有 root 就推断；当前所有调用点 bridge=null，安全地置 false。
-        return new DevicePrivilegeFacts(hasRoot, shizukuAvailable, false);
-    }
-
-    private static async Task<bool> SafeConnectAsync(IShizukuBridge bridge, CancellationToken ct)
-    {
-        try { return await bridge.ConnectAsync(ct).ConfigureAwait(false); }
-        catch { return false; }
+        return new DevicePrivilegeFacts(rootResult.Status == RootProbeStatus.Granted);
     }
 }

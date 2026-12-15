@@ -20,17 +20,15 @@ public sealed class CaptureRunner
     private readonly AdbClient _client;
     private readonly int _transportId;
     private readonly string _workDir;
-    private readonly IShizukuBridge? _bridge;
     private readonly List<JobResult> _results = new();
     // 设备文件名白名单，杜绝把任意内容拼进 su -c 造成命令注入
     private static readonly Regex SafeDeviceName = new(@"^[A-Za-z0-9._-]+$", RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
-    public CaptureRunner(AdbClient client, int transportId, string workDir, IShizukuBridge? bridge = null)
+    public CaptureRunner(AdbClient client, int transportId, string workDir)
     {
         _client = client;
         _transportId = transportId;
         _workDir = workDir;
-        _bridge = bridge;
     }
 
     /// <summary>本次采集各任务的执行结果。</summary>
@@ -73,9 +71,6 @@ public sealed class CaptureRunner
 
     private async Task<JobResult> RunJobAsync(CaptureJob job, IProgress<CaptureProgress>? progress, CancellationToken ct)
     {
-        if (job.Source is ShizukuCall && _bridge is null)
-            return new JobResult(job.Id, JobStatus.Skipped, 0, 0, "未提供 Shizuku 桥接");
-
         var sw = Stopwatch.StartNew();
         var targetPath = Path.Combine(_workDir, job.RelativePath);
         long bytes = 0;
@@ -107,13 +102,6 @@ public sealed class CaptureRunner
                     {
                         var text = await _client.ShellAsync(_transportId, shell.Command, ct).ConfigureAwait(false);
                         await WriteTextAsync(text, sink, job.Filter, ct).ConfigureAwait(false);
-                        break;
-                    }
-                    case ShizukuCall call:
-                    {
-                        var stream = await _bridge!.InvokeAsync(call.Method, call.Args, ct).ConfigureAwait(false);
-                        await using (stream.ConfigureAwait(false))
-                            await PumpAsync(stream, sink, job.Filter, ct).ConfigureAwait(false);
                         break;
                     }
                     case PerfStreamCommand perf:

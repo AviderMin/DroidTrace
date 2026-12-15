@@ -1,7 +1,7 @@
 namespace DroidTrace.Core.Privilege;
 
 /// <summary>
-/// 三模式能力矩阵，严格对应设计蓝图的"最大化抓取矩阵"。
+/// 两模式能力矩阵：ADB（uid=2000）与 Root（ADB + su，uid=0）。
 /// </summary>
 public static class CapabilityMatrix
 {
@@ -16,30 +16,6 @@ public static class CapabilityMatrix
         Capability.Bugreport,
         Capability.ScreenRecord, // 降级为分段 screenrecord
         Capability.PerfTelemetry,
-    };
-
-    private static readonly IReadOnlySet<Capability> ShizukuBaseSet = new HashSet<Capability>
-    {
-        Capability.LogcatAllBuffers,
-        Capability.LogcatCrash,
-        Capability.LogcatRadio,
-        Capability.DropboxStructured, // 直接调用 DropBoxManager 结构化导出
-        Capability.Bugreport,
-        Capability.UsageStats,
-        Capability.SystemSnapshot,
-        Capability.PackageSignatures,
-        Capability.SelinuxAvc,
-        Capability.MediaProjection,
-        Capability.ScreenRecord,
-        Capability.PerfTelemetry,
-    };
-
-    private static readonly IReadOnlySet<Capability> ShizukuRootExtra = new HashSet<Capability>
-    {
-        Capability.KernelLog,
-        Capability.RestartLog,
-        Capability.Tombstones,
-        Capability.AnrTraces,
     };
 
     private static readonly IReadOnlySet<Capability> RootSet = new HashSet<Capability>
@@ -71,18 +47,8 @@ public static class CapabilityMatrix
         {
             CaptureMode.Adb => AdbSet,
             CaptureMode.Root => RootSet,
-            CaptureMode.Shizuku => BuildShizuku(facts),
             _ => throw new ArgumentOutOfRangeException(nameof(mode)),
         };
         return new CaptureCapabilities(mode, set);
-    }
-
-    private static IReadOnlySet<Capability> BuildShizuku(DevicePrivilegeFacts facts)
-    {
-        if (!facts.ShizukuRunsAsRoot)
-            return ShizukuBaseSet;
-        var union = new HashSet<Capability>(ShizukuBaseSet);
-        union.UnionWith(ShizukuRootExtra);
-        return union;
     }
 }

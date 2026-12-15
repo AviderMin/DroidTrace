@@ -51,7 +51,7 @@ public sealed class CaptureCoordinator
         CancellationToken outer,
         CancellationToken ct = default)
     {
-        var facts = await CapabilityProbe.DetectAsync(_adb, session.TransportId, null, ct).ConfigureAwait(false);
+        var facts = await CapabilityProbe.DetectAsync(_adb, session.TransportId, ct).ConfigureAwait(false);
         ICaptureProvider provider = facts.HasRoot
             ? new AdbSuProvider(_adb, session.TransportId)
             : new AdbProvider(_adb, session.TransportId);

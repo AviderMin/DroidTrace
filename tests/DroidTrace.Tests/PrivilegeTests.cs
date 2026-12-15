@@ -5,7 +5,7 @@ namespace DroidTrace.Tests;
 [TestClass]
 public sealed class PrivilegeTests
 {
-    private static readonly DevicePrivilegeFacts Plain = new(false, false, false);
+    private static readonly DevicePrivilegeFacts Plain = new(false);
 
     [TestMethod]
     public void AdbMode_HasLogcatButNotKernel()
@@ -20,29 +20,14 @@ public sealed class PrivilegeTests
     [TestMethod]
     public void RootMode_HasEverythingSensitive()
     {
-        var caps = CapabilityMatrix.Build(CaptureMode.Root, new DevicePrivilegeFacts(true, false, false));
+        var caps = CapabilityMatrix.Build(CaptureMode.Root, new DevicePrivilegeFacts(true));
         Assert.IsTrue(caps.Has(Capability.KernelLog));
         Assert.IsTrue(caps.Has(Capability.Tombstones));
         Assert.IsTrue(caps.Has(Capability.AnrTraces));
         Assert.IsTrue(caps.Has(Capability.SurfaceFlingerTiming));
-    }
-
-    [TestMethod]
-    public void Shizuku_NonRoot_HasStructuredDropboxButNoKernel()
-    {
-        var caps = CapabilityMatrix.Build(CaptureMode.Shizuku, new DevicePrivilegeFacts(false, true, false));
-        Assert.IsTrue(caps.Has(Capability.DropboxStructured));
+        // Root 模式仍应有的结构化能力（原先由 Shizuku 路径覆盖，现统一走 ADB+su）
+        Assert.IsTrue(caps.Has(Capability.PackageSignatures));
         Assert.IsTrue(caps.Has(Capability.UsageStats));
-        Assert.IsFalse(caps.Has(Capability.KernelLog));
-        Assert.IsFalse(caps.Has(Capability.Tombstones));
-    }
-
-    [TestMethod]
-    public void Shizuku_Root_UpgradesToKernelAndTombstones()
-    {
-        var caps = CapabilityMatrix.Build(CaptureMode.Shizuku, new DevicePrivilegeFacts(true, true, true));
-        Assert.IsTrue(caps.Has(Capability.KernelLog));
-        Assert.IsTrue(caps.Has(Capability.Tombstones));
         Assert.IsTrue(caps.Has(Capability.DropboxStructured));
     }
 
@@ -61,7 +46,7 @@ public sealed class PrivilegeTests
     public void AdbSuProvider_Plan_AddsKernelTombstonesAnr()
     {
         var provider = new AdbSuProvider(new DroidTrace.Core.Adb.AdbClient(), 1);
-        var plan = provider.BuildPlan(CapabilityMatrix.Build(CaptureMode.Root, new DevicePrivilegeFacts(true, false, false)));
+        var plan = provider.BuildPlan(CapabilityMatrix.Build(CaptureMode.Root, new DevicePrivilegeFacts(true)));
         var ids = plan.Jobs.Select(j => j.Id).ToArray();
         CollectionAssert.Contains(ids, "kernel_dmesg");
         CollectionAssert.Contains(ids, "tombstones");
@@ -72,7 +57,6 @@ public sealed class PrivilegeTests
     public void CaptureMode_Badge_Maps()
     {
         Assert.AreEqual("ADB", CaptureMode.Adb.Badge());
-        Assert.AreEqual("SHIZUKU", CaptureMode.Shizuku.Badge());
         Assert.AreEqual("ROOT", CaptureMode.Root.Badge());
     }
 

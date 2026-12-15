@@ -5,7 +5,7 @@
 | 层 | 项目 | 职责 | 关键类型 |
 | --- | --- | --- | --- |
 | 通信 | `Core.Adb` | 原生 ADB Socket 协议，设备追踪，`transport_id` 会话，`exec-out`/`shell` 执行 | `AdbClient`、`AdbProtocol`、`AdbDeviceConnection`、`AdbDevice` |
-| 权限 | `Core.Privilege` | 统一抓取抽象、三模式能力矩阵与探测、采集计划 | `ICaptureProvider`、`CapabilityMatrix`、`CapabilityProbe`、`AdbProvider`/`ShizukuBridgeProvider`/`AdbSuProvider`、`CapturePlan`/`CaptureJob` |
+| 权限 | `Core.Privilege` | 统一抓取抽象、两模式能力矩阵与探测、采集计划 | `ICaptureProvider`、`CapabilityMatrix`、`CapabilityProbe`、`AdbProvider`/`AdbSuProvider`、`CapturePlan`/`CaptureJob` |
 | 采集 | `Core.Capture` | 多路并发采集、环形缓冲、异常监听、时钟对齐、打点 | `ChannelFileWriter`、`CaptureRunner`、`RingBuffer<T>`、`LogcatParser`、`AnomalyWatcher`、`ClockAlignment`、`TimelineMarkerManager` |
 | 投屏 | `Core.Scrcpy` | scrcpy-server 生命周期、启动参数、输入模型 | `ScrcpyServerManager`、`ScrcpyOptions`、`ScrcpyArgs`、`ScrcpyInput` |
 | 归档 | `Core.Packager` | 流式脱敏、报告/元数据、ZIP | `Redactor`、`SummaryBuilder`、`ManifestBuilder`、`ZipPackager` |
@@ -13,21 +13,21 @@
 
 依赖方向：`App.WinUI → (全部 Core)`；`Core.Packager → Capture/Privilege/Adb`；`Core.Capture → Privilege/Adb`；`Core.Privilege → Adb`；`Core.Scrcpy → Adb`。核心库均为 `net10.0`，与 UI 的 `net10.0-windows` 解耦，便于单测。
 
-## 2. 三模式能力矩阵
+## 2. 两模式能力矩阵
 
-严格对应设计蓝图。`CapabilityMatrix.Build(mode, facts)` 计算能力集：
+`CapabilityMatrix.Build(mode, facts)` 计算能力集：ADB（uid=2000）与 Root（ADB + su，uid=0）。
 
-| 能力 | ADB (uid=2000) | Shizuku（非 Root） | Shizuku（Root）/ Root (uid=0) |
-| --- | --- | --- | --- |
-| 全缓冲区 logcat / crash / radio | ✅ | ✅ | ✅ |
-| 内核 dmesg / 重启日志 | ❌（部分机型） | ❌（受底层权限限制） | ✅ |
-| DropBox | 间接（dumpsys/bugreport） | ✅ 结构化 | ✅ 结构化 |
-| Tombstone / ANR 原始文件 | ❌ | ❌ | ✅ |
-| SELinux avc | ✅ | ✅ | ✅ + auditd |
-| 系统快照 / 包签名 / UsageStats | 部分 | ✅ | ✅ |
-| 录屏 | 分段 screenrecord | MediaProjection | 同 Root + SurfaceFlinger 帧时间 |
+| 能力 | ADB (uid=2000) | Root (ADB+su, uid=0) |
+| --- | --- | --- |
+| 全缓冲区 logcat / crash / radio | ✅ | ✅ |
+| 内核 dmesg / 重启日志 | ❌（部分机型） | ✅ |
+| DropBox | 间接（dumpsys/bugreport） | ✅ 结构化 |
+| Tombstone / ANR 原始文件 | ❌ | ✅ |
+| SELinux avc | ✅ | ✅ + auditd |
+| 系统快照 / 包签名 / UsageStats | 部分 | ✅ |
+| 录屏 | 分段 screenrecord | 同上 + SurfaceFlinger 帧时间 |
 
-> ADB 模式下 dmesg 仅部分机型可读，故矩阵中不默认启用内核能力；Shizuku 是否具备内核/转储能力取决于其底层是否以 Root 运行（`ShizukuRunsAsRoot`）。
+> ADB 模式下 dmesg 仅部分机型可读，故矩阵中不默认启用内核能力；Root 模式（ADB + su）提供完整内核/转储能力。
 
 ## 3. 采集数据流
 
@@ -36,12 +36,11 @@ AdbClient.TrackDevicesAsync ──► 设备列表(transport_id)
         │
 ICaptureProvider.ProbeAsync ──► CaptureCapabilities（能力集）
         │
-ICaptureProvider.BuildPlan ──► CapturePlan（CaptureJob：exec-out/shell/ShizukuCall + 路径 + 过滤器）
+ICaptureProvider.BuildPlan ──► CapturePlan（CaptureJob：exec-out/shell/tar + 路径 + 过滤器）
         │
 CaptureRunner.RunAsync
         ├─ AdbClient.ExecOutAsync(exec-out) ─┐
-        ├─ AdbClient.ShellAsync(shell)       ├─► StreamSink ─► ChannelFileWriter ─► 本地文件(SSD 顺序写)
-        └─ IShizukuBridge.InvokeAsync(RPC)   ┘
+        └─ AdbClient.ShellAsync(shell)       ┴─► StreamSink ─► ChannelFileWriter ─► 本地文件(SSD 顺序写)
         │
 Core.Packager: Redactor(脱敏) + SummaryBuilder(summary.md) + ManifestBuilder(manifest.json) ─► ZipPackager
 ```
@@ -72,7 +71,6 @@ PlaintextBugReport_<Model>_<YYYYMMDD_HHmmss>.zip
 
 - scrcpy 视频流协议握手、MediaFoundation / FFmpeg + D3D11 硬解、SwapChainPanel 零拷贝。
 - H.264/H.265 → MP4 Remux 直录、设备墙钟/单调时钟对齐、分段 screenrecord 降级拼接。
-- Shizuku Companion 桥接的真实传输实现（`IShizukuBridge`）。
 - 多设备 `DeviceSessionContext` 生命周期与 `/data/local/tmp` 残余进程清理钩子的 UI 接线。
 
 ## 7. Sprint 1 更新（已实现）

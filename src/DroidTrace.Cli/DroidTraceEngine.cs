@@ -299,7 +299,7 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
         var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
         var seconds = Math.Clamp(durationSeconds, 1, 600);
 
-        var facts = await CapabilityProbe.DetectAsync(_adb, dev.TransportId, null, ct).ConfigureAwait(false);
+        var facts = await CapabilityProbe.DetectAsync(_adb, dev.TransportId, ct).ConfigureAwait(false);
         ICaptureProvider provider = facts.HasRoot
             ? new AdbSuProvider(_adb, dev.TransportId)
             : new AdbProvider(_adb, dev.TransportId);
@@ -435,7 +435,7 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
         var count = Math.Clamp(samples, 1, 60);
         var interval = Math.Clamp(intervalSeconds, 1, 60);
         var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
-        var facts = await CapabilityProbe.DetectAsync(_adb, dev.TransportId, null, ct).ConfigureAwait(false);
+        var facts = await CapabilityProbe.DetectAsync(_adb, dev.TransportId, ct).ConfigureAwait(false);
         var useRoot = facts.HasRoot;
 
         var cmd = count == 1
