@@ -100,4 +100,37 @@ public sealed class DeviceSessionManagerTests
             if (Directory.Exists(root)) Directory.Delete(root, true);
         }
     }
+
+    [TestMethod]
+    public async Task CleanupHooks_RunReverseOrder_OnlyOnce_AndSwallowExceptions()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "dt_sess_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var mgr = CreateManager(root);
+        try
+        {
+            await mgr.ApplySnapshotAsync(new[] { Usb(1, "usb123") });
+            var ctx = mgr.Sessions.Single();
+
+            var order = new List<string>();
+            ctx.AddCleanup(_ => { order.Add("A"); return Task.CompletedTask; });
+            ctx.AddCleanup(_ => { order.Add("B"); return Task.CompletedTask; });
+            ctx.AddCleanup(_ => throw new InvalidOperationException("boom")); // 异常钩子不应影响其它
+
+            // 下线触发 DisposeAsync → 逆序执行钩子
+            await mgr.ApplySnapshotAsync(Array.Empty<AdbDevice>());
+
+            CollectionAssert.AreEqual(new[] { "B", "A" }, order);
+            Assert.IsFalse(ctx.IsActive);
+
+            // 幂等：再次 Dispose 不重复执行
+            await ctx.DisposeAsync();
+            Assert.HasCount(2, order);
+        }
+        finally
+        {
+            await mgr.DisposeAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
 }

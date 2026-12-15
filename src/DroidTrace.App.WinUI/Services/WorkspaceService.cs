@@ -149,6 +149,9 @@ public sealed class WorkspaceService : IAsyncDisposable
             if (!_probedOnlineTids.Add(session.TransportId))
                 return;
         }
+        // 设备作用域清理钩子：拔线/退出时统一取消并收敛该设备的实时日志、性能采样与采集任务。
+        var tid = session.TransportId;
+        session.AddCleanup(_ => CleanupDeviceResourcesAsync(tid));
         _ = HandleSessionOnlineAsync(session);
     }
 
@@ -176,6 +179,34 @@ public sealed class WorkspaceService : IAsyncDisposable
         try { cap?.Cts.Cancel(); } catch { }
         BumpState();
         BumpPerf();
+    }
+
+    /// <summary>会话销毁时（拔线/退出）取消并等待该设备的实时日志、性能采样与采集任务收敛。</summary>
+    private async Task CleanupDeviceResourcesAsync(int tid)
+    {
+        CancellationTokenSource? perfCts;
+        ActiveCapture? cap;
+        Task? logTask, perfTask;
+        lock (_gate)
+        {
+            _livePerfCts.TryGetValue(tid, out perfCts);
+            _captures.TryGetValue(tid, out cap);
+            _liveLogTasks.TryGetValue(tid, out logTask);
+            _livePerfTasks.TryGetValue(tid, out perfTask);
+        }
+
+        try { perfCts?.Cancel(); } catch { }
+        try { cap?.Cts.Cancel(); } catch { }
+
+        var waits = new List<Task>(3);
+        if (logTask is not null) waits.Add(logTask);
+        if (perfTask is not null) waits.Add(perfTask);
+        if (cap is not null) waits.Add(cap.RunTask);
+        if (waits.Count > 0)
+        {
+            try { await Task.WhenAny(Task.WhenAll(waits), Task.Delay(2000)).ConfigureAwait(false); }
+            catch { /* 清理尽力而为 */ }
+        }
     }
 
     private void StartLiveLogcat(DeviceSessionContext session)
