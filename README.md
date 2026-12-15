@@ -61,12 +61,12 @@ $env:DROIDTRACE_ADB = "D:\Applications\Android-SDK\platform-tools\adb.exe"
 - **Core.Privilege**：两模式能力矩阵（ADB / Root(ADB+su)）、运行时权限探测、两种 Provider 的采集计划。
 - **Core.Capture**：`RingBuffer<T>`、threadtime 行解析、异常正则扫描、时钟对齐、时间轴打点、`ChannelFileWriter` 有界落盘、`CaptureRunner` 执行采集计划。
 - **Core.Packager**：手机号/公网 IP/IMEI/OAID/Bearer Token 流式脱敏、`summary.md`、`manifest.json`（SHA256）、流式 ZIP。
-- **Core.Scrcpy**：scrcpy 5.1 服务器参数与启动命令、server 推送/启动/清理、输入事件模型；视频流协议解析（64B 设备名 / 12B 帧头 / Annex-B NAL）、纯 C# H.264/H.265→MP4 Remux（avc1/hvc1）、帧泵接口（`IVideoFrameSink`）。
+- **Core.Scrcpy**：scrcpy 5.1 服务器参数与启动命令、server 推送/启动/清理、输入事件模型；视频流协议解析（64B 设备名 / 12B 帧头 / Annex-B NAL）、纯 C# H.264/H.265→MP4 Remux（avc1/hvc1）、流式 MP4 录制（`StreamingMp4Recorder`）、帧泵接口（`IVideoFrameSink`）。
 
 ## 未完成 / 需真机与硬件验证（TODO）
 
 - **实时投屏硬解渲染**：视频流协议已解析并可由 `ScrcpyVideoPump` 分发到 `IVideoFrameSink`；MediaFoundation / FFmpeg + D3D11 硬解与 `SwapChainPanel` 零拷贝渲染需真机与硬件验证（实现一个 `IVideoFrameSink` 即可接入）。
-- **录制 Remux**：H.264/H.265 → MP4 已实现（纯 C# `Mp4Muxer`，avc1/hvc1）；流式写盘（长录制）、时钟对齐联动、分段 `screenrecord` 降级待补。
+- **录制 Remux**：H.264/H.265 → MP4 已实现（纯 C# `Mp4Muxer` + 流式 `StreamingMp4Recorder`，avc1/hvc1）；时钟对齐联动、分段 `screenrecord` 降级待补。
 - 多设备清理钩子：已用 `DeviceSessionContext.AddCleanup` 接线，拔线/退出统一取消并收敛实时日志 / 性能采样 / 采集任务。
 - 界面：F9 快捷键、日志虚拟化列表已完成；`SwapChainPanel` 宿主待硬解渲染就绪。
 

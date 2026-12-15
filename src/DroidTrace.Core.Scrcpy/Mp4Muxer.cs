@@ -38,9 +38,7 @@ public static class Mp4Muxer
         if (timescale <= 0)
             throw new ArgumentOutOfRangeException(nameof(timescale));
 
-        var sampleEntry = codec == Mp4Codec.H264
-            ? BuildAvc1(BuildAvcC(codecConfigAnnexB), width, height)
-            : BuildHvc1(BuildHvcC(codecConfigAnnexB), width, height);
+        var sampleEntry = BuildSampleEntry(codec, codecConfigAnnexB, width, height);
 
         var samples = new byte[frames.Count][];
         var sizes = new int[frames.Count];
@@ -53,11 +51,18 @@ public static class Mp4Muxer
             mdatPayload += avcc.Length;
         }
 
-        var (deltas, totalDuration) = BuildTiming(frames, timescale);
+        var pts = new long[frames.Count];
+        for (var i = 0; i < frames.Count; i++)
+            pts[i] = frames[i].PtsMicros;
+        var (deltas, totalDuration) = BuildTiming(pts, timescale);
+
+        var keyFlags = new bool[frames.Count];
+        for (var i = 0; i < frames.Count; i++)
+            keyFlags[i] = frames[i].IsKeyFrame;
 
         var ftyp = BuildFtyp();
         var firstSampleOffset = (uint)(ftyp.Length + 8);
-        var moov = BuildMoov(sampleEntry, sizes, deltas, frames, totalDuration, timescale, width, height, firstSampleOffset);
+        var moov = BuildMoov(sampleEntry, sizes, deltas, keyFlags, totalDuration, timescale, width, height, firstSampleOffset);
 
         output.Write(ftyp, 0, ftyp.Length);
         WriteU32(output, (uint)(8 + mdatPayload));
@@ -153,14 +158,20 @@ public static class Mp4Muxer
 
     // ---- moov ----
 
-    private static (int[] Deltas, int Total) BuildTiming(IReadOnlyList<VideoFrame> frames, int timescale)
+    internal static byte[] BuildSampleEntry(Mp4Codec codec, byte[] codecConfigAnnexB, ushort width, ushort height)
+        => codec == Mp4Codec.H264
+            ? BuildAvc1(BuildAvcC(codecConfigAnnexB), width, height)
+            : BuildHvc1(BuildHvcC(codecConfigAnnexB), width, height);
+
+    internal static (int[] Deltas, int Total) BuildTiming(IReadOnlyList<long> ptsMicros, int timescale)
     {
-        var deltas = new int[frames.Count];
+        var n = ptsMicros.Count;
+        var deltas = new int[n];
         long total = 0;
-        for (var i = 0; i < frames.Count; i++)
+        for (var i = 0; i < n; i++)
         {
-            int d = i < frames.Count - 1
-                ? (int)Math.Max(1, frames[i + 1].PtsMicros - frames[i].PtsMicros)
+            int d = i < n - 1
+                ? (int)Math.Max(1, ptsMicros[i + 1] - ptsMicros[i])
                 : (i > 0 ? deltas[i - 1] : Math.Max(1, timescale / 30));
             d = Math.Max(1, d);
             deltas[i] = d;
@@ -169,8 +180,8 @@ public static class Mp4Muxer
         return (deltas, (int)Math.Min(total, int.MaxValue));
     }
 
-    private static byte[] BuildMoov(
-        byte[] sampleEntry, int[] sizes, int[] deltas, IReadOnlyList<VideoFrame> frames,
+    internal static byte[] BuildMoov(
+        byte[] sampleEntry, int[] sizes, int[] deltas, bool[] keyFlags,
         int totalDuration, int timescale, ushort width, ushort height, uint firstSampleOffset)
     {
         var n = sizes.Length;
@@ -197,7 +208,7 @@ public static class Mp4Muxer
         byte[]? stss = null;
         var keys = new List<uint>();
         for (var i = 0; i < n; i++)
-            if (frames[i].IsKeyFrame)
+            if (keyFlags[i])
                 keys.Add((uint)(i + 1));
         if (keys.Count > 0 && keys.Count < n)
         {
@@ -238,7 +249,7 @@ public static class Mp4Muxer
 
     // ---- 各 box ----
 
-    private static byte[] BuildFtyp()
+    internal static byte[] BuildFtyp()
         => Box("ftyp",
             Ascii("isom"), U32(0x200),
             Ascii("isom"), Ascii("iso2"), Ascii("avc1"), Ascii("mp41"));
