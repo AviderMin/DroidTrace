@@ -13,7 +13,7 @@ public static class AdbServer
     /// <summary>启动 adb server（若已在运行则无操作）。</summary>
     public static async Task StartAsync(CancellationToken ct = default)
     {
-        var adb = AdbPath ?? throw new AdbException(
+        var adb = AdbPath ?? AdbServerLocator.Locate() ?? throw new AdbException(
             "未找到 adb.exe。请设置环境变量 DROIDTRACE_ADB 指向 adb，或将 platform-tools 加入 PATH。");
 
         var psi = new ProcessStartInfo(adb, "start-server")
