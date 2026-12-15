@@ -96,7 +96,10 @@ public static class PerfMonitorPanel
                 window.SelectMany(s => s.GpuAvailableMhz ?? Array.Empty<int>()).Select(v => (double)v),
                 window.Select(s => (double)(s.GpuMaxMhz ?? 0)));
             var ddrTicks = BuildTicks(
-                window.SelectMany(s => s.DdrAvailableMhz ?? Array.Empty<int>()).Select(v => (double)v),
+                window.SelectMany(s => s.DdrAvailableMhz is { Count: > 0 }
+                        ? s.DdrAvailableMhz.Select(v => (double)v)
+                        : new[] { s.DdrValue ?? 0 })
+                    .Concat(window.Select(s => s.DdrMaxValue ?? 0)),
                 window.Select(s => s.DdrMaxValue ?? 0));
 
             var fpsObserved = window.Select(s => s.Fps ?? 0).DefaultIfEmpty(0).Max();
@@ -214,16 +217,19 @@ public static class PerfMonitorPanel
         var plotW = ChartWidth - padL - padR;
         var plotH = ChartHeight - padT - padB;
 
-        var max = ticks.Count > 0 ? ticks[^1] : 1.0;
-        if (max <= 0)
-            max = 1;
+        if (ticks.Count == 0)
+            ticks = new[] { 0d, 1d };
 
         var children = new List<Element>();
         var gridBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(36, 128, 128, 128));
 
-        foreach (var tick in ticks)
+        var tickCount = ticks.Count;
+        for (var k = 0; k < tickCount; k++)
         {
-            var gy = padT + plotH * (1 - Math.Clamp(tick / max, 0, 1));
+            // 横线等间距：位于 k/(n-1) 高度，标签取对应挡位值。
+            var frac = tickCount > 1 ? k / (double)(tickCount - 1) : 0;
+            var gy = padT + plotH * (1 - frac);
+            var tick = ticks[k];
             children.Add(Rectangle()
                 .Set(r => r.Fill = gridBrush)
                 .Width(plotW)
@@ -250,7 +256,7 @@ public static class PerfMonitorPanel
                     continue;
                 }
                 var x = padL + i * xStep;
-                var y = padT + plotH * (1 - Math.Clamp(v.Value / max, 0, 1));
+                var y = padT + plotH * (1 - ValueToFraction(v.Value, ticks));
                 if (prevX is { } lx && prevY is { } ly)
                 {
                     children.Add(Line(lx, ly, x, y).Set(l =>
@@ -487,5 +493,29 @@ public static class PerfMonitorPanel
                 result.Add(v);
         }
         return result.ToArray();
+    }
+
+    /// <summary>按挡位索引把数值映射为 0..1 的高度：命中挡位点落在对应横线上，介于两挡位之间则按比例插值。</summary>
+    private static double ValueToFraction(double value, IReadOnlyList<double> ticks)
+    {
+        var n = ticks.Count;
+        if (n <= 1)
+            return 0;
+        if (value <= ticks[0])
+            return 0;
+        if (value >= ticks[^1])
+            return 1;
+
+        for (var k = 0; k < n - 1; k++)
+        {
+            var a = ticks[k];
+            var b = ticks[k + 1];
+            if (value >= a && value <= b)
+            {
+                var inner = b > a ? (value - a) / (b - a) : 0;
+                return (k + inner) / (n - 1);
+            }
+        }
+        return 1;
     }
 }
