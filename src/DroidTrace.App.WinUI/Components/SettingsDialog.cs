@@ -1,5 +1,6 @@
 using System.Text.Json;
 using DroidTrace.App.WinUI.Services;
+using DroidTrace.App.WinUI.State;
 using DroidTrace.Core.Capture;
 
 namespace DroidTrace.App.WinUI.Components;
@@ -52,8 +53,6 @@ public sealed class SettingsDialog : Component<SettingsDialogProps>
         var (autoRoot, setAutoRoot) = UseState(initial.AutoProbeRootOnConnect);
         var (autoShot, setAutoShot) = UseState(initial.AutoScreenshotOnConnect);
         var (exportDir, setExportDir) = UseState(initial.ExportDirectory);
-        var (feedback, setFeedback) = UseState<string?>(null);
-        var (feedbackError, setFeedbackError) = UseState(false);
 
         var cliExe = ResolveCliExecutablePath();
         var mcpJson = BuildMcpConfigJson(cliExe);
@@ -77,8 +76,7 @@ public sealed class SettingsDialog : Component<SettingsDialogProps>
             }
             catch (Exception ex)
             {
-                setFeedbackError(true);
-                setFeedback("切换主题失败：" + ex.Message);
+                svc.ShowToast("切换主题失败：" + ex.Message, ToastKind.Error);
             }
         }
 
@@ -100,8 +98,7 @@ public sealed class SettingsDialog : Component<SettingsDialogProps>
             }
             catch (Exception ex)
             {
-                setFeedbackError(true);
-                setFeedback("保存设置失败：" + ex.Message);
+                svc.ShowToast("保存设置失败：" + ex.Message, ToastKind.Error);
             }
         }
 
@@ -117,8 +114,7 @@ public sealed class SettingsDialog : Component<SettingsDialogProps>
             }
             catch (Exception ex)
             {
-                setFeedbackError(true);
-                setFeedback("打开目录失败：" + ex.Message);
+                svc.ShowToast("打开目录失败：" + ex.Message, ToastKind.Error);
             }
         }
 
@@ -130,13 +126,11 @@ public sealed class SettingsDialog : Component<SettingsDialogProps>
                 dp.SetText(text);
                 Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
                 Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
-                setFeedbackError(false);
-                setFeedback($"已复制 {label} 到剪贴板。");
+                svc.ShowToast($"已复制 {label} 到剪贴板。", ToastKind.Success);
             }
             catch (Exception ex)
             {
-                setFeedbackError(true);
-                setFeedback("复制失败：" + ex.Message);
+                svc.ShowToast("复制失败：" + ex.Message, ToastKind.Error);
             }
         }
 
@@ -311,11 +305,6 @@ public sealed class SettingsDialog : Component<SettingsDialogProps>
             header,
             UiKit.HorizontalDivider(),
             bodyScroll,
-            feedback is null
-                ? null
-                : InfoBar(feedbackError ? "错误" : "提示", feedback)
-                    .Severity(feedbackError ? InfoBarSeverity.Error : InfoBarSeverity.Success)
-                    .IsClosable(false),
             UiKit.HorizontalDivider(),
             footer)
             .Padding(20);

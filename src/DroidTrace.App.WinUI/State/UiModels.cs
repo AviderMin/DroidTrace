@@ -36,6 +36,16 @@ public sealed record JobVm(string JobId, string Status, long Bytes, long Duratio
 
 public sealed record MarkerVm(string Label, long ElapsedMs, string? ScreenshotPath, DateTimeOffset Timestamp);
 
+public enum ToastKind
+{
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+public sealed record ToastItem(long Id, string Title, string Message, ToastKind Kind, DateTimeOffset ExpiresAt);
+
 public sealed record UiSnapshot(
     IReadOnlyList<DeviceVm> Devices,
     int? SelectedTransportId,
@@ -53,8 +63,7 @@ public sealed record UiSnapshot(
     IReadOnlyList<JobVm> Jobs,
     bool IsBusy,
     string? BusyText,
-    string? NoticeText,
-    bool NoticeIsError,
+    IReadOnlyList<ToastItem> Toasts,
     string StatusText)
 {
     public static UiSnapshot Empty { get; } = new(
@@ -74,8 +83,7 @@ public sealed record UiSnapshot(
         Array.Empty<JobVm>(),
         false,
         null,
-        null,
-        false,
+        Array.Empty<ToastItem>(),
         "正在初始化…");
 }
 

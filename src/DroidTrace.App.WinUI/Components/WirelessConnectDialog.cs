@@ -1,3 +1,4 @@
+using DroidTrace.App.WinUI.State;
 using DroidTrace.Core.Adb;
 
 namespace DroidTrace.App.WinUI.Components;
@@ -16,8 +17,6 @@ public sealed class WirelessConnectDialog : Component<WirelessDialogProps>
         var (code, setCode) = UseState("");
         var (scanning, setScanning) = UseState(false);
         var (busy, setBusy) = UseState(false);
-        var (status, setStatus) = UseState("可先扫描局域网 mDNS 服务，或直接输入设备 IP/端口连接；Android 11+ 请先输入配对码。");
-        var (severity, setSeverity) = UseState(InfoBarSeverity.Informational);
         var (services, setServices) = UseState<IReadOnlyList<MdnsService>>(Array.Empty<MdnsService>());
 
         async void Discover()
@@ -28,15 +27,15 @@ public sealed class WirelessConnectDialog : Component<WirelessDialogProps>
             {
                 var list = await svc.ListMdnsAsync();
                 setServices(list);
-                setSeverity(list.Count > 0 ? InfoBarSeverity.Success : InfoBarSeverity.Informational);
-                setStatus(list.Count > 0
-                    ? $"发现 {list.Count} 个无线调试服务，点击下方任意条目可自动填入 IP 与端口。"
-                    : "未扫描到广播中的无线调试服务，请确认手机与电脑处于同一局域网并开启「无线调试」。");
+                svc.ShowToast(
+                    list.Count > 0
+                        ? $"发现 {list.Count} 个无线调试服务，点击条目可自动填入 IP 与端口。"
+                        : "未扫描到广播中的无线调试服务，请确认手机与电脑处于同一局域网并开启「无线调试」。",
+                    list.Count > 0 ? ToastKind.Success : ToastKind.Warning);
             }
             catch (Exception ex)
             {
-                setSeverity(InfoBarSeverity.Error);
-                setStatus("mDNS 扫描失败：" + ex.Message);
+                svc.ShowToast("mDNS 扫描失败：" + ex.Message, ToastKind.Error);
             }
             finally
             {
@@ -51,13 +50,11 @@ public sealed class WirelessConnectDialog : Component<WirelessDialogProps>
             try
             {
                 var r = await svc.ConnectWirelessAsync(host.Trim(), ParsePort(port));
-                setSeverity(r.IsSuccess ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
-                setStatus($"{r.Status}: {r.Message}");
+                svc.ShowToast($"{r.Status}: {r.Message}", r.IsSuccess ? ToastKind.Success : ToastKind.Warning);
             }
             catch (Exception ex)
             {
-                setSeverity(InfoBarSeverity.Error);
-                setStatus("连接失败：" + ex.Message);
+                svc.ShowToast("连接失败：" + ex.Message, ToastKind.Error);
             }
             finally
             {
@@ -72,13 +69,11 @@ public sealed class WirelessConnectDialog : Component<WirelessDialogProps>
             try
             {
                 var r = await svc.DisconnectWirelessAsync(host.Trim(), ParsePort(port));
-                setSeverity(r.IsSuccess ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
-                setStatus($"{r.Status}: {r.Message}");
+                svc.ShowToast($"{r.Status}: {r.Message}", r.IsSuccess ? ToastKind.Success : ToastKind.Warning);
             }
             catch (Exception ex)
             {
-                setSeverity(InfoBarSeverity.Error);
-                setStatus("断开失败：" + ex.Message);
+                svc.ShowToast("断开失败：" + ex.Message, ToastKind.Error);
             }
             finally
             {
@@ -93,13 +88,13 @@ public sealed class WirelessConnectDialog : Component<WirelessDialogProps>
             try
             {
                 var r = await svc.PairAsync(host.Trim(), ParsePort(port), code.Trim());
-                setSeverity(r.Success ? InfoBarSeverity.Success : InfoBarSeverity.Error);
-                setStatus(r.Success ? "配对成功：" + r.Message : "配对失败：" + r.Message);
+                svc.ShowToast(
+                    r.Success ? "配对成功：" + r.Message : "配对失败：" + r.Message,
+                    r.Success ? ToastKind.Success : ToastKind.Error);
             }
             catch (Exception ex)
             {
-                setSeverity(InfoBarSeverity.Error);
-                setStatus("配对失败：" + ex.Message);
+                svc.ShowToast("配对失败：" + ex.Message, ToastKind.Error);
             }
             finally
             {
@@ -116,19 +111,16 @@ public sealed class WirelessConnectDialog : Component<WirelessDialogProps>
                 var r = await svc.EnableTcpIpAsync(5555);
                 if (r is null)
                 {
-                    setSeverity(InfoBarSeverity.Warning);
-                    setStatus("请先在主界面选中一台已通过 USB 连接的设备。");
+                    svc.ShowToast("请先在主界面选中一台已通过 USB 连接的设备。", ToastKind.Warning);
                 }
                 else
                 {
-                    setSeverity(r.IsSuccess ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
-                    setStatus($"{r.Status}: {r.Message}");
+                    svc.ShowToast($"{r.Status}: {r.Message}", r.IsSuccess ? ToastKind.Success : ToastKind.Warning);
                 }
             }
             catch (Exception ex)
             {
-                setSeverity(InfoBarSeverity.Error);
-                setStatus("转无线失败：" + ex.Message);
+                svc.ShowToast("转无线失败：" + ex.Message, ToastKind.Error);
             }
             finally
             {
@@ -254,7 +246,9 @@ public sealed class WirelessConnectDialog : Component<WirelessDialogProps>
             manualSection,
             UiKit.HorizontalDivider(),
             usbSection,
-            InfoBar("状态", status).Severity(severity).IsClosable(false)
+            Caption("提示：可先扫描局域网 mDNS 服务，或直接输入设备 IP/端口连接；Android 11+ 请先输入配对码。")
+                .Foreground(Theme.TertiaryText)
+                .TextWrapping(TextWrapping.WrapWholeWords)
         ).Padding(20);
 
         return Border(body)

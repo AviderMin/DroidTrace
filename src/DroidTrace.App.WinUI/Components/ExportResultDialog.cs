@@ -10,11 +10,10 @@ public sealed class ExportResultDialog : Component<ExportDialogProps>
 {
     public override Element Render()
     {
+        var svc = global::App.Workspace;
         var export = Props.Export;
         var close = Props.Close;
         var (tab, setTab) = UseState(0);
-        var (status, setStatus) = UseState<string?>(null);
-        var (statusError, setStatusError) = UseState(false);
 
         async void Copy()
         {
@@ -25,13 +24,11 @@ public sealed class ExportResultDialog : Component<ExportDialogProps>
                 dp.SetStorageItems(new List<Windows.Storage.IStorageItem> { file });
                 Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
                 Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
-                setStatusError(false);
-                setStatus("已将诊断 ZIP 文件复制到剪贴板，可直接 Ctrl+V 粘贴到微信、飞书、QQ 或 GitHub Issue。");
+                svc.ShowToast("已将诊断 ZIP 文件复制到剪贴板，可直接 Ctrl+V 粘贴发送。", ToastKind.Success);
             }
             catch (Exception ex)
             {
-                setStatusError(true);
-                setStatus("复制失败：" + ex.Message);
+                svc.ShowToast("复制失败：" + ex.Message, ToastKind.Error);
             }
         }
 
@@ -43,8 +40,7 @@ public sealed class ExportResultDialog : Component<ExportDialogProps>
             }
             catch (Exception ex)
             {
-                setStatusError(true);
-                setStatus("打开文件夹失败：" + ex.Message);
+                svc.ShowToast("打开文件夹失败：" + ex.Message, ToastKind.Error);
             }
         }
 
@@ -175,11 +171,6 @@ public sealed class ExportResultDialog : Component<ExportDialogProps>
             header,
             summaryBanner,
             actions,
-            status is null
-                ? null
-                : InfoBar(statusError ? "错误" : "完成", status)
-                    .Severity(statusError ? InfoBarSeverity.Error : InfoBarSeverity.Success)
-                    .IsClosable(false),
             SelectorBar(
                 [
                     SelectorBarItem("报告摘要"),

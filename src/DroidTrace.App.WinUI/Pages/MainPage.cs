@@ -321,19 +321,6 @@ public sealed class MainPage : Component
                 .Padding(0, 0, 8, 0),
         }).Grid(row: 0);
 
-        var noticeBanner = !string.IsNullOrWhiteSpace(snap.NoticeText)
-            ? InfoBar(snap.NoticeIsError ? "提示" : "状态", snap.NoticeText)
-                .Severity(snap.NoticeIsError ? InfoBarSeverity.Error : InfoBarSeverity.Informational)
-                .IsClosable(true)
-                .Closed(() =>
-                {
-                    svc.DismissNotice();
-                    setSnap(svc.Snapshot());
-                })
-                .Margin(12, 4, 12, 4)
-                .Grid(row: 2)
-            : null;
-
         var workspaceColumns = mirrorCollapsed
             ? new[] { GridSize.Auto, GridSize.Star() }
             : new[] { GridSize.Px(356), GridSize.Star() };
@@ -374,11 +361,11 @@ public sealed class MainPage : Component
                 PreviewScreenshot).Grid(column: 1))
             .Set(g => g.ColumnSpacing = 12)
             .Padding(12, 4, 12, 8)
-            .Grid(row: 3);
+            .Grid(row: 2);
 
         var baseShell = Grid(
             columns: [GridSize.Star()],
-            rows: [GridSize.Auto, GridSize.Auto, GridSize.Auto, GridSize.Star(), GridSize.Auto],
+            rows: [GridSize.Auto, GridSize.Auto, GridSize.Star(), GridSize.Auto],
             titleBar,
             DeviceStrip.Render(
                 snap,
@@ -386,7 +373,6 @@ public sealed class MainPage : Component
                 SelectLink,
                 d => setRootGuideDevice(d),
                 RefreshDevices).Grid(row: 1),
-            noticeBanner,
             mainWorkspace,
             CaptureControlBar.Render(
                 snap,
@@ -398,7 +384,7 @@ public sealed class MainPage : Component
                 Marker,
                 JumpToErrors)
                 .Margin(12, 0, 12, 12)
-                .Grid(row: 4));
+                .Grid(row: 3));
 
         Element BuildOverlay(Element dialog, Action onDismiss) =>
             Grid(
@@ -453,7 +439,12 @@ public sealed class MainPage : Component
             When(export is not null, () => BuildOverlay(
                 Component<ExportResultDialog, ExportDialogProps>(
                     new ExportDialogProps(export!, () => setExport(null))),
-                () => setExport(null))))
+                () => setExport(null))),
+            ToastOverlay.Render(snap.Toasts, id =>
+            {
+                svc.DismissToast(id);
+                setSnap(svc.Snapshot());
+            }))
             .RequestedTheme(themeMode)
             .WithKey($"theme_{themeMode}");
 

@@ -46,8 +46,8 @@ public sealed class WorkspaceService : IAsyncDisposable
     private ExportVm? _lastExport;
     private bool _isBusy;
     private string? _busyText;
-    private string? _noticeText;
-    private bool _noticeIsError;
+    private readonly List<ToastItem> _toasts = new();
+    private long _toastSeq;
 
     private CancellationTokenSource? _managerCts;
     private Task? _managerTask;
@@ -55,6 +55,7 @@ public sealed class WorkspaceService : IAsyncDisposable
     private const int RingCapacity = 5000;
     private const int SnapshotLogCap = 3000;
     private const int PerfRingCapacity = 600;
+    private const int MaxVisibleToasts = 3;
 
     public WorkspaceService()
     {
@@ -462,22 +463,103 @@ public sealed class WorkspaceService : IAsyncDisposable
 
     public void SetNotice(string text, bool isError = false)
     {
+        ShowToast(text, isError ? ToastKind.Error : InferToastKind(text));
+    }
+
+    public void ShowToast(string text, ToastKind kind = ToastKind.Info, string? title = null, TimeSpan? duration = null)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return;
+
+        var cleanText = text.Trim();
+        var resolvedTitle = !string.IsNullOrWhiteSpace(title)
+            ? title.Trim()
+            : kind switch
+            {
+                ToastKind.Success => "已完成",
+                ToastKind.Warning => "注意",
+                ToastKind.Error => "操作提示",
+                _ => "状态",
+            };
+        var lifetime = duration ?? kind switch
+        {
+            ToastKind.Error => TimeSpan.FromMilliseconds(5500),
+            ToastKind.Warning => TimeSpan.FromMilliseconds(4500),
+            _ => TimeSpan.FromMilliseconds(3200),
+        };
+        var expiresAt = DateTimeOffset.UtcNow + lifetime;
+
         lock (_gate)
         {
-            _noticeText = text;
-            _noticeIsError = isError;
+            // 同文案去重：刷新时间并移至顶部，避免快速连点导致刷屏
+            _toasts.RemoveAll(t => string.Equals(t.Message, cleanText, StringComparison.Ordinal) && t.Kind == kind);
+            _toasts.Insert(0, new ToastItem(Interlocked.Increment(ref _toastSeq), resolvedTitle, cleanText, kind, expiresAt));
+            if (_toasts.Count > MaxVisibleToasts)
+                _toasts.RemoveRange(MaxVisibleToasts, _toasts.Count - MaxVisibleToasts);
         }
         BumpState();
     }
 
-    public void DismissNotice()
+    public void DismissToast(long id)
     {
+        bool removed;
         lock (_gate)
         {
-            _noticeText = null;
-            _noticeIsError = false;
+            removed = _toasts.RemoveAll(t => t.Id == id) > 0;
         }
-        BumpState();
+        if (removed)
+            BumpState();
+    }
+
+    public void DismissNotice()
+    {
+        bool hadAny;
+        lock (_gate)
+        {
+            hadAny = _toasts.Count > 0;
+            _toasts.Clear();
+        }
+        if (hadAny)
+            BumpState();
+    }
+
+    private void PruneExpiredToasts()
+    {
+        var now = DateTimeOffset.UtcNow;
+        bool removed;
+        lock (_gate)
+        {
+            if (_toasts.Count == 0)
+                return;
+            removed = _toasts.RemoveAll(t => now >= t.ExpiresAt) > 0;
+        }
+        if (removed)
+            BumpState();
+    }
+
+    private static ToastKind InferToastKind(string text)
+    {
+        if (text.Contains("未授予", StringComparison.Ordinal)
+            || text.Contains("暂未发现", StringComparison.Ordinal)
+            || text.Contains("未扫描到", StringComparison.Ordinal)
+            || text.Contains("暂未就绪", StringComparison.Ordinal))
+        {
+            return ToastKind.Warning;
+        }
+
+        if (text.Contains("已成功", StringComparison.Ordinal)
+            || text.Contains("已复制", StringComparison.Ordinal)
+            || text.Contains("已保存", StringComparison.Ordinal)
+            || text.Contains("已生成", StringComparison.Ordinal)
+            || text.Contains("已启动", StringComparison.Ordinal)
+            || text.Contains("已更新", StringComparison.Ordinal)
+            || text.Contains("打点", StringComparison.Ordinal)
+            || text.Contains("已选中并复制", StringComparison.Ordinal))
+        {
+            return ToastKind.Success;
+        }
+
+        return ToastKind.Info;
     }
 
     private int? ResolveSelected()
@@ -513,8 +595,12 @@ public sealed class WorkspaceService : IAsyncDisposable
         return result;
     }
 
-    /// <summary>由 UI 定时器调用：仅维护选中设备解析，日志由实时 Logcat 后台流推送。</summary>
-    public void Poll() => ResolveSelected();
+    /// <summary>由 UI 定时器调用：维护选中设备解析并自动清理已到期的悬浮 Toast。</summary>
+    public void Poll()
+    {
+        ResolveSelected();
+        PruneExpiredToasts();
+    }
 
     public void ClearLogs()
     {
@@ -788,8 +874,7 @@ public sealed class WorkspaceService : IAsyncDisposable
                 jobs,
                 _isBusy,
                 _busyText,
-                _noticeText,
-                _noticeIsError,
+                _toasts.ToArray(),
                 status);
         }
     }
