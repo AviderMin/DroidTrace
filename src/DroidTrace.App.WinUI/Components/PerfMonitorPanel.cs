@@ -88,29 +88,44 @@ public static class PerfMonitorPanel
                 ? (int)Math.Round(latest.CpuClusters.Average(c => c.CurrentMhz))
                 : (int?)null;
 
-            // 各指标量程上界 = 当前机型的硬件最大值（CPU 取各集群最大频率的峰值）。
-            var cpuAxisMax = window.SelectMany(s => s.CpuClusters)
-                .Select(c => (double)c.MaxMhz)
-                .DefaultIfEmpty(0)
-                .Max();
-            var gpuAxisMax = window.Select(s => (double)(s.GpuMaxMhz ?? 0)).DefaultIfEmpty(0).Max();
-            var ddrAxisMax = window.Select(s => s.DdrMaxValue ?? 0).DefaultIfEmpty(0).Max();
+            // 分度取「机型实际频率挡位」：CPU 用 available_frequencies；GPU/DDR 无挡位时用 0 + 机型最大。
+            var cpuTicks = BuildTicks(
+                window.SelectMany(s => s.CpuClusters).SelectMany(c => c.AvailableMhz ?? Array.Empty<int>()).Select(v => (double)v),
+                window.SelectMany(s => s.CpuClusters).Select(c => (double)c.MaxMhz));
+            var gpuTicks = BuildTicks(
+                window.SelectMany(s => s.GpuAvailableMhz ?? Array.Empty<int>()).Select(v => (double)v),
+                window.Select(s => (double)(s.GpuMaxMhz ?? 0)));
+            var ddrTicks = BuildTicks(
+                window.SelectMany(s => s.DdrAvailableMhz ?? Array.Empty<int>()).Select(v => (double)v),
+                window.Select(s => s.DdrMaxValue ?? 0));
+
+            var fpsObserved = window.Select(s => s.Fps ?? 0).DefaultIfEmpty(0).Max();
+            var fpsTicks = new List<double>
+            {
+                0,
+                DefaultFpsAxisMax * 0.25,
+                DefaultFpsAxisMax * 0.5,
+                DefaultFpsAxisMax * 0.75,
+                DefaultFpsAxisMax,
+            };
+            if (fpsObserved > DefaultFpsAxisMax)
+                fpsTicks.Add(Math.Round(fpsObserved));
 
             var fpsCard = BuildChartCard(
                 "帧率 (FPS)", latest?.Fps is { } f ? $"{f:F1} fps" : "—", "fps", window,
-                new List<LineSeries> { new("FPS", s => s.Fps, FpsColor) }, DefaultFpsAxisMax, "帧率折线图");
+                new List<LineSeries> { new("FPS", s => s.Fps, FpsColor) }, fpsTicks, "帧率折线图");
 
             var cpuCard = BuildChartCard(
                 "CPU 频率", cpuAvg is { } ca ? $"均 {ca} MHz" : "—", "MHz", window,
-                BuildCpuSeries(window), cpuAxisMax, "CPU 频率折线图");
+                BuildCpuSeries(window), cpuTicks, "CPU 频率折线图");
 
             var gpuCard = BuildChartCard(
                 "GPU 频率", latest?.GpuMhz is { } gm ? $"{gm} MHz" : "—", "MHz", window,
-                new List<LineSeries> { new("GPU", s => s.GpuMhz is { } v ? v : null, GpuColor) }, gpuAxisMax, "GPU 频率折线图");
+                new List<LineSeries> { new("GPU", s => s.GpuMhz is { } v ? v : null, GpuColor) }, gpuTicks, "GPU 频率折线图");
 
             var ddrCard = BuildChartCard(
                 "DDR 频率 / 带宽", latest?.DdrValue is { } dv ? $"{dv:0.#} {ddrUnit}" : "—", ddrUnit, window,
-                new List<LineSeries> { new("DDR", s => s.DdrValue, DdrColor) }, ddrAxisMax, "DDR 折线图");
+                new List<LineSeries> { new("DDR", s => s.DdrValue, DdrColor) }, ddrTicks, "DDR 折线图");
 
             var row1 = Grid(
                 columns: [GridSize.Star(), GridSize.Star()],
@@ -192,39 +207,31 @@ public static class PerfMonitorPanel
         string unit,
         IReadOnlyList<PerfSample> window,
         IReadOnlyList<LineSeries> series,
-        double hardwareMax,
+        IReadOnlyList<double> ticks,
         string automationName)
     {
         const double padL = 42, padR = 10, padT = 8, padB = 12;
         var plotW = ChartWidth - padL - padR;
         var plotH = ChartHeight - padT - padB;
 
-        var observedMax = 0.0;
-        foreach (var s in series)
-            foreach (var s2 in window)
-                if (s.Value(s2) is { } v && v > observedMax)
-                    observedMax = v;
-
-        // 量程固定为 [0, 机型最大值]；无硬件上限或数据越界时回退到观测值的整齐上限。
-        var max = hardwareMax > 0 ? hardwareMax : NiceMax(observedMax);
-        if (max < observedMax)
-            max = NiceMax(observedMax);
+        var max = ticks.Count > 0 ? ticks[^1] : 1.0;
+        if (max <= 0)
+            max = 1;
 
         var children = new List<Element>();
         var gridBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(36, 128, 128, 128));
 
-        for (var k = 0; k <= 4; k++)
+        foreach (var tick in ticks)
         {
-            var frac = k / 4.0;
-            var gy = padT + plotH * (1 - frac);
+            var gy = padT + plotH * (1 - Math.Clamp(tick / max, 0, 1));
             children.Add(Rectangle()
                 .Set(r => r.Fill = gridBrush)
                 .Width(plotW)
                 .Height(1)
                 .Canvas(padL, gy));
-            children.Add(Caption($"{max * frac:0.#}")
+            children.Add(Caption($"{tick:0}")
                 .Foreground(Theme.TertiaryText)
-                .Canvas(2, gy - 8));
+                .Canvas(2, Math.Max(0, gy - 8)));
         }
 
         var n = window.Count;
@@ -440,13 +447,45 @@ public static class PerfMonitorPanel
             .CornerRadius(8)
             .Padding(12, 10, 12, 10);
 
-    private static double NiceMax(double raw)
+    /// <summary>优先使用机型真实挡位（整数）；无挡位时退化为 0 + 机型最大值；最多保留 6 条刻度。</summary>
+    private static double[] BuildTicks(IEnumerable<double> levels, IEnumerable<double> fallbackMaxes)
     {
-        if (raw <= 0)
-            return 1;
-        var mag = Math.Pow(10, Math.Floor(Math.Log10(raw)));
-        var norm = raw / mag;
-        var nice = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
-        return nice * mag;
+        var values = levels
+            .Where(v => v > 0)
+            .Select(v => Math.Round(v))
+            .Distinct()
+            .OrderBy(v => v)
+            .ToList();
+
+        if (values.Count == 0)
+        {
+            var max = fallbackMaxes.DefaultIfEmpty(0).Max();
+            if (max > 0)
+                values.Add(Math.Round(max));
+        }
+
+        if (values.Count == 0)
+            return new[] { 0d, 100d };
+
+        if (values[0] != 0)
+            values.Insert(0, 0);
+
+        return Downsample(values, 6);
+    }
+
+    private static double[] Downsample(IReadOnlyList<double> values, int maxCount)
+    {
+        if (values.Count <= maxCount)
+            return values.ToArray();
+
+        var result = new List<double>(maxCount);
+        for (var k = 0; k < maxCount; k++)
+        {
+            var index = (int)Math.Round(k * (values.Count - 1.0) / (maxCount - 1));
+            var v = values[index];
+            if (result.Count == 0 || result[^1] != v)
+                result.Add(v);
+        }
+        return result.ToArray();
     }
 }

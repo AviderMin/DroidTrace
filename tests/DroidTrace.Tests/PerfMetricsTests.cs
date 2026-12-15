@@ -130,6 +130,23 @@ public sealed class PerfMetricsTests
     }
 
     [TestMethod]
+    public void ParseLine_ReadsHardwareFrequencyTiers()
+    {
+        const string line =
+            "PERF|ts=1700000000000|fps=60|fps_src=x|cpu=policy0:0-3:1000000:1800000:300000-1000000-1800000|" +
+            "gpu=305000000|gpu_max=670000000|gpu_busy=1|gpu_src=kgsl|gpu_avail=305000000-670000000|" +
+            "ddr=5931|ddr_max=10437|ddr_unit=MB/s|ddr_src=x|ddr_avail=2000-5931-10437";
+
+        var sample = PerfMetricsParser.ParseLine(line);
+        Assert.IsNotNull(sample);
+
+        Assert.HasCount(1, sample!.CpuClusters);
+        CollectionAssert.AreEqual(new[] { 300, 1000, 1800 }, sample.CpuClusters[0].AvailableMhz!.ToArray());
+        CollectionAssert.AreEqual(new[] { 305, 670 }, sample.GpuAvailableMhz!.ToArray());
+        CollectionAssert.AreEqual(new[] { 2000, 5931, 10437 }, sample.DdrAvailableMhz!.ToArray());
+    }
+
+    [TestMethod]
     public void ProvidersAndPresets_IncludePerfMetricsJob()
     {
         var client = new AdbClient();

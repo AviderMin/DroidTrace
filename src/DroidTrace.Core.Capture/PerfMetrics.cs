@@ -4,7 +4,12 @@ using System.Text;
 namespace DroidTrace.Core.Capture;
 
 /// <summary>单个 CPU 频率集群（如 C0-3、C4-6、C7）的实时频率读数（单位：MHz）。</summary>
-public sealed record CpuClusterFreq(string Policy, string Cpus, int CurrentMhz, int MaxMhz)
+public sealed record CpuClusterFreq(
+    string Policy,
+    string Cpus,
+    int CurrentMhz,
+    int MaxMhz,
+    IReadOnlyList<int>? AvailableMhz = null)
 {
     public string Label => string.IsNullOrWhiteSpace(Cpus)
         ? Policy
@@ -25,7 +30,9 @@ public sealed record PerfSample(
     double? DdrValue,
     string? DdrUnit,
     double? DdrMaxValue,
-    string? DdrSource);
+    string? DdrSource,
+    IReadOnlyList<int>? GpuAvailableMhz = null,
+    IReadOnlyList<int>? DdrAvailableMhz = null);
 
 /// <summary>某 CPU 集群在采样窗口内的频率统计。</summary>
 public sealed record CpuClusterStats(string Label, int AvgMhz, int PeakMhz, int MaxMhz);
@@ -73,7 +80,9 @@ public static class PerfSamplerScript
         "mx=$(cat \"$p/cpuinfo_max_freq\" 2>/dev/null || cat \"$p/scaling_max_freq\" 2>/dev/null); " +
         "rc=$(cat \"$p/related_cpus\" 2>/dev/null); rc_c=\"\"; " +
         "for c in $rc; do rc_c=\"${rc_c:+$rc_c-}$c\"; done; " +
-        "pn=\"${p##*/}\"; cpu=\"${cpu:+$cpu,}$pn:$rc_c:$cur:$mx\"; " +
+        "av=$(cat \"$p/scaling_available_frequencies\" 2>/dev/null); av_c=\"\"; " +
+        "for f in $av; do av_c=\"${av_c:+$av_c-}$f\"; done; " +
+        "pn=\"${p##*/}\"; cpu=\"${cpu:+$cpu,}$pn:$rc_c:$cur:$mx:$av_c\"; " +
         "done; " +
         "if [ -z \"$cpu\" ]; then " +
         "for p in /sys/devices/system/cpu/cpu[0-9]*; do " +
@@ -81,7 +90,9 @@ public static class PerfSamplerScript
         "cur=$(cat \"$p/cpufreq/scaling_cur_freq\" 2>/dev/null || cat \"$p/cpufreq/cpuinfo_cur_freq\" 2>/dev/null); " +
         "[ -n \"$cur\" ] || continue; " +
         "mx=$(cat \"$p/cpufreq/cpuinfo_max_freq\" 2>/dev/null || cat \"$p/cpufreq/scaling_max_freq\" 2>/dev/null); " +
-        "pn=\"${p##*/}\"; id=\"${pn#cpu}\"; cpu=\"${cpu:+$cpu,}$pn:$id:$cur:$mx\"; " +
+        "av=$(cat \"$p/cpufreq/scaling_available_frequencies\" 2>/dev/null); av_c=\"\"; " +
+        "for f in $av; do av_c=\"${av_c:+$av_c-}$f\"; done; " +
+        "pn=\"${p##*/}\"; id=\"${pn#cpu}\"; cpu=\"${cpu:+$cpu,}$pn:$id:$cur:$mx:$av_c\"; " +
         "done; fi; " +
         "gpu=\"\"; gpu_max=\"\"; gpu_busy=\"\"; gpu_src=\"\"; " +
         "if [ -r /sys/class/kgsl/kgsl-3d0/gpuclk ]; then " +
@@ -104,7 +115,10 @@ public static class PerfSamplerScript
         "gpu_max=$(cat \"$gd/max_freq\" 2>/dev/null); " +
         "gpu_src=\"${gd##*/}\"; break; fi; " +
         "done; fi; " +
-        "ddr=\"\"; ddr_max=\"\"; ddr_unit=\"\"; ddr_src=\"\"; " +
+        "gpu_av=$(cat /sys/class/kgsl/kgsl-3d0/gpu_available_frequencies 2>/dev/null); " +
+        "if [ -z \"$gpu_av\" ]; then for gf in /sys/class/devfreq/*gpu*/available_frequencies /sys/class/devfreq/*mali*/available_frequencies /sys/class/devfreq/*kgsl*/available_frequencies; do if [ -r \"$gf\" ]; then gpu_av=$(cat \"$gf\" 2>/dev/null); break; fi; done; fi; " +
+        "ga=\"\"; for f in $gpu_av; do ga=\"${ga:+$ga-}$f\"; done; " +
+        "ddr=\"\"; ddr_max=\"\"; ddr_unit=\"\"; ddr_src=\"\"; ddir=\"\"; " +
         "if [ -r /sys/devices/system/cpu/bus_dcvs/DDR/cur_freq ]; then " +
         "ddr=$(cat /sys/devices/system/cpu/bus_dcvs/DDR/cur_freq 2>/dev/null); " +
         "ddr_max=$(cat /sys/devices/system/cpu/bus_dcvs/DDR/max_freq 2>/dev/null); " +
@@ -135,8 +149,11 @@ public static class PerfSamplerScript
         "ddr=\"$best\"; if [ \"$best_max\" -gt 0 ]; then ddr_max=\"$best_max\"; fi; " +
         "ddr_unit=\"MB/s\"; ddr_src=\"qcom_ddr_bw\"; fi; " +
         "fi; " +
-        "printf \"PERF|ts=%s|fps=%s|fps_src=%s|cpu=%s|gpu=%s|gpu_max=%s|gpu_busy=%s|gpu_src=%s|ddr=%s|ddr_max=%s|ddr_unit=%s|ddr_src=%s\\n\" " +
-        "\"$ts\" \"$fps\" \"$fps_src\" \"$cpu\" \"$gpu\" \"$gpu_max\" \"$gpu_busy\" \"$gpu_src\" \"$ddr\" \"$ddr_max\" \"$ddr_unit\" \"$ddr_src\"";
+        "ddr_av=$(cat /sys/devices/system/cpu/bus_dcvs/DDR/available_frequencies 2>/dev/null); " +
+        "if [ -z \"$ddr_av\" ] && [ -n \"$ddir\" ] && [ -r \"$ddir/available_frequencies\" ]; then ddr_av=$(cat \"$ddir/available_frequencies\" 2>/dev/null); fi; " +
+        "da=\"\"; for f in $ddr_av; do da=\"${da:+$da-}$f\"; done; " +
+        "printf \"PERF|ts=%s|fps=%s|fps_src=%s|cpu=%s|gpu=%s|gpu_max=%s|gpu_busy=%s|gpu_src=%s|gpu_avail=%s|ddr=%s|ddr_max=%s|ddr_unit=%s|ddr_src=%s|ddr_avail=%s\\n\" " +
+        "\"$ts\" \"$fps\" \"$fps_src\" \"$cpu\" \"$gpu\" \"$gpu_max\" \"$gpu_busy\" \"$gpu_src\" \"$ga\" \"$ddr\" \"$ddr_max\" \"$ddr_unit\" \"$ddr_src\" \"$da\"";
 
     public static string BuildSingleShotCommand(bool useRoot)
     {
@@ -200,6 +217,10 @@ public static class PerfMetricsParser
             ? (string.Equals(ddrUnit, "MHz", StringComparison.OrdinalIgnoreCase) ? NormalizeToMhz(rawDdrMax.Value) : rawDdrMax.Value)
             : null;
         var ddrSource = NullIfEmpty(fields.GetValueOrDefault("ddr_src"));
+        var gpuAvail = ParseFreqList(fields.GetValueOrDefault("gpu_avail"), toMhz: true);
+        var ddrAvail = ParseFreqList(
+            fields.GetValueOrDefault("ddr_avail"),
+            toMhz: string.Equals(ddrUnit, "MHz", StringComparison.OrdinalIgnoreCase));
 
         return new PerfSample(
             seq,
@@ -214,7 +235,9 @@ public static class PerfMetricsParser
             ddrValue,
             ddrUnit,
             ddrMax,
-            ddrSource);
+            ddrSource,
+            gpuAvail,
+            ddrAvail);
     }
 
     public static int NormalizeToMhz(double raw)
@@ -298,7 +321,15 @@ public static class PerfMetricsParser
             var curMhz = NormalizeToMhz(curRaw.Value);
             var maxMhz = maxRaw is > 0 ? NormalizeToMhz(maxRaw.Value) : curMhz;
 
-            list.Add(new CpuClusterFreq(policy, string.IsNullOrEmpty(cpus) ? policy : cpus, curMhz, maxMhz));
+            IReadOnlyList<int>? avail = null;
+            if (segs.Length >= 5 && !string.IsNullOrWhiteSpace(segs[4]))
+            {
+                var freqs = ParseFreqList(segs[4], toMhz: true);
+                if (freqs is { Count: > 0 })
+                    avail = freqs;
+            }
+
+            list.Add(new CpuClusterFreq(policy, string.IsNullOrEmpty(cpus) ? policy : cpus, curMhz, maxMhz, avail));
         }
 
         return list;
@@ -321,6 +352,24 @@ public static class PerfMetricsParser
             return null;
         // 过滤 NaN / Infinity，避免污染后续统计
         return double.IsFinite(v) ? v : null;
+    }
+
+    /// <summary>解析以 '-' 分隔的频率列表（如 300000-1000000-1800000），按需归一化为 MHz。</summary>
+    private static IReadOnlyList<int>? ParseFreqList(string? raw, bool toMhz)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        var values = raw
+            .Split('-', StringSplitOptions.RemoveEmptyEntries)
+            .Select(v => double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var d)
+                ? (toMhz ? NormalizeToMhz(d) : (int)Math.Round(d))
+                : (int?)null)
+            .Where(x => x.HasValue)
+            .Select(x => x!.Value)
+            .Distinct()
+            .OrderBy(x => x)
+            .ToArray();
+        return values.Length == 0 ? null : values;
     }
 
     private static int? ParseBusyPercent(string? raw)
