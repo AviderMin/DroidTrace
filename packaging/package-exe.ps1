@@ -3,8 +3,8 @@ param(
     [string]$Version,
     [ValidateSet('x64', 'arm64')]
     [string]$Architecture = 'x64',
-    [bool]$WindowsAppSdkSelfContained = $true,
-    [bool]$DotnetSelfContained = $true,
+    [bool]$WindowsAppSdkSelfContained = $false,
+    [bool]$DotnetSelfContained = $false,
     [bool]$IncludeUsbDriver = $true,
     [string]$IsccPath,
     [switch]$PublishOnly

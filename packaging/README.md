@@ -66,7 +66,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging/package-appx.ps1 -
 
 安装 [Inno Setup 6.3 或更高版本](https://jrsoftware.org/isinfo.php)。
 
-> 若使用 `-WindowsAppSdkSelfContained:$false`（WinAppSDK 框架依赖），目标机需预先安装对应版本的 **Windows App Runtime**；若再使用 `-DotnetSelfContained:$false`（.NET 框架依赖），还需安装 **.NET 10 桌面运行时**。默认 `true` 时无需这些前置条件。
+> **默认**为 WinAppSDK/.NET 均框架依赖（安装包约 16 MB），目标机需预先安装对应版本的 **Windows App Runtime** 与 **.NET 10 桌面运行时**。若需要免前置条件的自包含安装包，显式传 `-WindowsAppSdkSelfContained:$true -DotnetSelfContained:$true`（约 53 MB）。
 
 ### 本地构建
 
@@ -77,8 +77,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging/package-exe.ps1 -A
 
 - 默认读取 [Directory.Build.props](../Directory.Build.props) 中的版本，也可传入 `-Version`。
 - 编译器若安装在非默认路径，可传入 `-IsccPath "D:\Tools\Inno Setup 6\ISCC.exe"`。
-- **WinAppSDK 运行时**：默认 `-WindowsAppSdkSelfContained:$true`（内置 WinAppSDK，安装包约 53 MB）；若目标机已装 Windows App Runtime，可传 `-WindowsAppSdkSelfContained:$false` 将体积降到约 40 MB（`.NET` 运行时仍自包含）。
-- **.NET 运行时**：传 `-DotnetSelfContained:$false` 依赖目标机 .NET 10 桌面运行时，与上一项组合可降到约 16 MB。
+- **WinAppSDK 运行时**：默认 `-WindowsAppSdkSelfContained:$false`（依赖目标机 Windows App Runtime，约 16 MB）；传 `$true` 可内置 WinAppSDK（体积增大）。
+- **.NET 运行时**：默认 `-DotnetSelfContained:$false`（依赖目标机 .NET 10 桌面运行时）；传 `$true` 可改回自包含（免装 .NET，体积约 40 MB）。
 - **USB 驱动**：x64 默认内置 Google USB 驱动（可选安装）；传 `-IncludeUsbDriver:$false` 可移除驱动与安装任务，进一步缩到约 11.8 MB。
 - 如只需准备完整自包含运行目录而暂不编译安装程序，可传 `-PublishOnly`。
 - 输出位置：`artifacts/installer/<架构>/DroidTrace-Setup-<版本>-<架构>.exe` 及 `.sha256` 校验文件。
