@@ -252,4 +252,30 @@ public sealed class AdbClient
             return $"[{host}]:{port}";
         return $"{host}:{port}";
     }
+    public async Task<string> TapAsync(int transportId, int x, int y, CancellationToken ct = default)
+        => EnsureInjected(await ShellAsync(transportId, AdbInput.Tap(x, y), ct).ConfigureAwait(false));
+
+    public async Task<string> SwipeAsync(int transportId, int x1, int y1, int x2, int y2, int durationMs = 200, CancellationToken ct = default)
+        => EnsureInjected(await ShellAsync(transportId, AdbInput.Swipe(x1, y1, x2, y2, durationMs), ct).ConfigureAwait(false));
+
+    public async Task<string> LongPressAsync(int transportId, int x, int y, int durationMs = 600, CancellationToken ct = default)
+        => EnsureInjected(await ShellAsync(transportId, AdbInput.LongPress(x, y, durationMs), ct).ConfigureAwait(false));
+
+    public async Task<string> KeyEventAsync(int transportId, int keyCode, CancellationToken ct = default)
+        => EnsureInjected(await ShellAsync(transportId, AdbInput.KeyEvent(keyCode), ct).ConfigureAwait(false));
+
+    public async Task<string> InputTextAsync(int transportId, string text, CancellationToken ct = default)
+        => EnsureInjected(await ShellAsync(transportId, AdbInput.Text(text), ct).ConfigureAwait(false));
+
+    /// <summary>设备侧拒绝注入（小米/MIUI 需开启「USB 调试(安全设置)」）时给出可操作提示。</summary>
+    private static string EnsureInjected(string output)
+    {
+        if (output.Contains("INJECT_EVENTS", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("SecurityException", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new AdbException(
+                "设备禁止模拟输入：请在开发者选项开启「USB 调试(安全设置) / 允许模拟点击」后重试（小米/MIUI 必须）。");
+        }
+        return output;
+    }
 }

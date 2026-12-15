@@ -31,6 +31,18 @@ public sealed class CliAndMcpTests
         public Task<CliShellDto> RunShellAsync(string? deviceSelector, string command, CancellationToken ct = default)
             => Task.FromResult(new CliShellDto(7, "SN123", command, "ok"));
 
+        public Task<CliPhoneUseDto> TapAsync(string? deviceSelector, int x, int y, CancellationToken ct = default)
+            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "tap", $"{x},{y}"));
+
+        public Task<CliPhoneUseDto> SwipeAsync(string? deviceSelector, int x1, int y1, int x2, int y2, int durationMs = 300, CancellationToken ct = default)
+            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "swipe", $"{x1},{y1}->{x2},{y2} {durationMs}ms"));
+
+        public Task<CliPhoneUseDto> KeyEventAsync(string? deviceSelector, int keyCode, CancellationToken ct = default)
+            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "key_event", keyCode.ToString()));
+
+        public Task<CliPhoneUseDto> InputTextAsync(string? deviceSelector, string text, CancellationToken ct = default)
+            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "input_text", text));
+
         public Task<CliPerfDto> GetPerfSnapshotAsync(string? deviceSelector, int samples = 1, int intervalSeconds = 1, CancellationToken ct = default)
             => Task.FromResult(new CliPerfDto(
                 7,
@@ -120,7 +132,7 @@ public sealed class CliAndMcpTests
 
         using var listDoc = JsonDocument.Parse(lines[2]);
         var tools = listDoc.RootElement.GetProperty("result").GetProperty("tools");
-        Assert.AreEqual(12, tools.GetArrayLength());
+        Assert.AreEqual(16, tools.GetArrayLength());
 
         using var callDoc = JsonDocument.Parse(lines[3]);
         Assert.IsFalse(callDoc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
@@ -179,5 +191,23 @@ public sealed class CliAndMcpTests
         Assert.AreEqual(JsonValueKind.Array, doc.RootElement.ValueKind);
         Assert.AreEqual(2, doc.RootElement.GetArrayLength());
         Assert.AreEqual(1, doc.RootElement[0].GetProperty("id").GetInt32());
+    }
+
+    [TestMethod]
+    public async Task McpServer_TapTool_RoutesAndSucceeds()
+    {
+        var server = new McpServer(new FakeEngine());
+        const string request =
+            """{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"tap","arguments":{"x":10,"y":20}}}""";
+
+        var response = await server.ProcessLineAsync(request);
+        Assert.IsNotNull(response);
+
+        using var doc = JsonDocument.Parse(response!);
+        var result = doc.RootElement.GetProperty("result");
+        Assert.IsFalse(result.GetProperty("isError").GetBoolean());
+        var text = result.GetProperty("content")[0].GetProperty("text").GetString()!;
+        StringAssert.Contains(text, "\"action\": \"tap\"");
+        StringAssert.Contains(text, "10,20");
     }
 }

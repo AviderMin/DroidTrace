@@ -64,7 +64,11 @@ public sealed record UiSnapshot(
     bool IsBusy,
     string? BusyText,
     IReadOnlyList<ToastItem> Toasts,
-    string StatusText)
+    string StatusText,
+    long LiveMirrorVersion,
+    Microsoft.UI.Xaml.Media.ImageSource? LiveMirrorFrame,
+    int LiveMirrorWidth,
+    int LiveMirrorHeight)
 {
     public static UiSnapshot Empty { get; } = new(
         Array.Empty<DeviceVm>(),
@@ -84,7 +88,11 @@ public sealed record UiSnapshot(
         false,
         null,
         Array.Empty<ToastItem>(),
-        "正在初始化…");
+        "正在初始化…",
+        0,
+        null,
+        0,
+        0);
 }
 
 public sealed record ExportVm(

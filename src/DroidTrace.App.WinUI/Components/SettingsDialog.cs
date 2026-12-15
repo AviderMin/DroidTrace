@@ -145,7 +145,7 @@ public sealed class SettingsDialog : Component<SettingsDialogProps>
             columns: [GridSize.Auto, GridSize.Star(), GridSize.Auto],
             rows: [GridSize.Auto],
             logoElement.VAlign(VerticalAlignment.Center).Grid(column: 0),
-            Subtitle("应用设置与 AI 接入").VAlign(VerticalAlignment.Center).Grid(column: 1),
+            Subtitle("应用设置").VAlign(VerticalAlignment.Center).Grid(column: 1),
             Button(UiKit.Glyph("\uE711"), close)
                 .SubtleButton()
                 .AutomationName("关闭设置弹窗")

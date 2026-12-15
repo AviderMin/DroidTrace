@@ -2,6 +2,9 @@ using DroidTrace.App.WinUI.State;
 using DroidTrace.Core.Adb;
 using DroidTrace.Core.Capture;
 using DroidTrace.Core.Privilege;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Storage.Streams;
 
 namespace DroidTrace.App.WinUI.Services;
 
@@ -39,6 +42,13 @@ public sealed class WorkspaceService : IAsyncDisposable
     private long _stateVersion;
     private long _logVersion;
     private long _perfVersion;
+    private long _mirrorVersion;
+    private BitmapImage? _liveFrame;
+    private int _liveWidth;
+    private int _liveHeight;
+    private readonly Dictionary<int, CancellationTokenSource> _liveMirrorCts = new();
+    private readonly Dictionary<int, Task> _liveMirrorTasks = new();
+    private readonly DispatcherQueue? _dispatcher;
     private int? _selectedTid;
     private string? _lastScreenshot;
     private bool _screenshotLoading;
@@ -59,6 +69,7 @@ public sealed class WorkspaceService : IAsyncDisposable
 
     public WorkspaceService()
     {
+        _dispatcher = DispatcherQueue.GetForCurrentThread();
         Settings = AppSettings.Load();
         Preset = Settings.DefaultPreset;
         RedactEnabled = Settings.DefaultRedact;
@@ -144,6 +155,7 @@ public sealed class WorkspaceService : IAsyncDisposable
     private void OnDeviceOnline(DeviceSessionContext session)
     {
         StartLiveLogcat(session);
+        StartLiveMirror(session);
 
         lock (_gate)
         {
@@ -159,6 +171,7 @@ public sealed class WorkspaceService : IAsyncDisposable
     private void OnDeviceOffline(DeviceSessionContext session)
     {
         CancellationTokenSource? perfCts = null;
+        CancellationTokenSource? mirrorCts = null;
         ActiveCapture? cap = null;
         lock (_gate)
         {
@@ -169,6 +182,8 @@ public sealed class WorkspaceService : IAsyncDisposable
             _livePerfUsingRoot.Remove(session.TransportId);
             if (_livePerfCts.Remove(session.TransportId, out var c))
                 perfCts = c;
+            if (_liveMirrorCts.Remove(session.TransportId, out var mc))
+                mirrorCts = mc;
             // 设备离线即取消并移除残留采集与日志/性能缓存，避免僵尸任务与无界内存增长（此处不打包）
             if (_captures.Remove(session.TransportId, out var removedCap))
                 cap = removedCap;
@@ -177,6 +192,7 @@ public sealed class WorkspaceService : IAsyncDisposable
         }
         try { perfCts?.Cancel(); } catch { }
         try { perfCts?.Dispose(); } catch { }
+        try { mirrorCts?.Cancel(); } catch { }
         try { cap?.Cts.Cancel(); } catch { }
         BumpState();
         BumpPerf();
@@ -185,23 +201,27 @@ public sealed class WorkspaceService : IAsyncDisposable
     /// <summary>会话销毁时（拔线/退出）取消并等待该设备的实时日志、性能采样与采集任务收敛。</summary>
     private async Task CleanupDeviceResourcesAsync(int tid)
     {
-        CancellationTokenSource? perfCts;
+        CancellationTokenSource? perfCts, mirrorCts;
         ActiveCapture? cap;
-        Task? logTask, perfTask;
+        Task? logTask, perfTask, mirrorTask;
         lock (_gate)
         {
             _livePerfCts.TryGetValue(tid, out perfCts);
+            _liveMirrorCts.TryGetValue(tid, out mirrorCts);
             _captures.TryGetValue(tid, out cap);
             _liveLogTasks.TryGetValue(tid, out logTask);
             _livePerfTasks.TryGetValue(tid, out perfTask);
+            _liveMirrorTasks.TryGetValue(tid, out mirrorTask);
         }
 
         try { perfCts?.Cancel(); } catch { }
+        try { mirrorCts?.Cancel(); } catch { }
         try { cap?.Cts.Cancel(); } catch { }
 
-        var waits = new List<Task>(3);
+        var waits = new List<Task>(4);
         if (logTask is not null) waits.Add(logTask);
         if (perfTask is not null) waits.Add(perfTask);
+        if (mirrorTask is not null) waits.Add(mirrorTask);
         if (cap is not null) waits.Add(cap.RunTask);
         if (waits.Count > 0)
         {
@@ -282,6 +302,164 @@ public sealed class WorkspaceService : IAsyncDisposable
         {
             lock (_gate) _liveLogTasks.Remove(tid);
         }
+    }
+
+    private void StartLiveMirror(DeviceSessionContext session)
+    {
+        var tid = session.TransportId;
+        lock (_gate)
+        {
+            if (_liveMirrorTasks.TryGetValue(tid, out var existing) && !existing.IsCompleted)
+                return;
+            var cts = CancellationTokenSource.CreateLinkedTokenSource(session.Token, _serviceCts.Token);
+            _liveMirrorCts[tid] = cts;
+            _liveMirrorTasks[tid] = Task.Run(() => RunLiveMirrorAsync(session, cts));
+        }
+    }
+
+    private async Task RunLiveMirrorAsync(DeviceSessionContext session, CancellationTokenSource cts)
+    {
+        var tid = session.TransportId;
+        var ct = cts.Token;
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                int? selected;
+                lock (_gate) selected = _selectedTid;
+                if (selected != tid)
+                {
+                    await Task.Delay(400, ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                try
+                {
+                    var png = await ReadFrameAsync(tid, ct).ConfigureAwait(false);
+                    var (frame, w, h) = await DecodeFrameAsync(png, ct).ConfigureAwait(false);
+                    lock (_gate)
+                    {
+                        _liveFrame = frame;
+                        _liveWidth = w;
+                        _liveHeight = h;
+                        _mirrorVersion++;
+                    }
+                    BumpState();
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch
+                {
+                    // 单帧失败忽略，下一帧重试
+                }
+
+                await Task.Delay(200, ct).ConfigureAwait(false); // ~5 fps
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 设备下线或应用退出
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _liveMirrorCts.Remove(tid);
+                _liveMirrorTasks.Remove(tid);
+            }
+            try { cts.Dispose(); } catch { }
+        }
+    }
+
+    private async Task<byte[]> ReadFrameAsync(int tid, CancellationToken ct)
+    {
+        var stream = await _adb.ExecOutAsync(tid, "screencap -p", ct).ConfigureAwait(false);
+        await using (stream.ConfigureAwait(false))
+        using (var ms = new MemoryStream())
+        {
+            await stream.CopyToAsync(ms, ct).ConfigureAwait(false);
+            return ms.ToArray();
+        }
+    }
+
+    private Task<(BitmapImage Frame, int Width, int Height)> DecodeFrameAsync(byte[] png, CancellationToken ct)
+    {
+        var tcs = new TaskCompletionSource<(BitmapImage, int, int)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dq = _dispatcher;
+        if (dq is null)
+        {
+            tcs.SetException(new InvalidOperationException("缺少 UI DispatcherQueue，无法渲染实时画面。"));
+            return tcs.Task;
+        }
+
+        if (!dq.TryEnqueue(async () =>
+        {
+            try
+            {
+                var bmp = new BitmapImage();
+                var ms = new InMemoryRandomAccessStream();
+                var writer = new DataWriter(ms.GetOutputStreamAt(0));
+                writer.WriteBytes(png);
+                await writer.StoreAsync();
+                await writer.FlushAsync();
+                writer.DetachStream();
+                writer.Dispose();
+                ms.Seek(0);
+                await bmp.SetSourceAsync(ms);
+                tcs.TrySetResult((bmp, (int)bmp.PixelWidth, (int)bmp.PixelHeight));
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
+        }))
+        {
+            tcs.TrySetException(new InvalidOperationException("无法调度 UI 线程。"));
+        }
+        return tcs.Task;
+    }
+
+    /// <summary>鼠标点按：把 0..1 归一化坐标换算成设备像素并注入 tap。</summary>
+    public void TapNormalized(double nx, double ny)
+    {
+        lock (_gate)
+        {
+            if (_selectedTid is not { } tid) return;
+            if (ToPixel(nx, ny, _liveWidth, _liveHeight) is not { } p) return;
+            _ = Task.Run(async () =>
+            {
+                try { await _adb.TapAsync(tid, p.X, p.Y, CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception ex) { SetNotice($"触控失败：{ex.Message}", isError: true); }
+            });
+        }
+    }
+
+    /// <summary>鼠标滑动：起止归一化坐标换算为设备像素并注入 swipe。</summary>
+    public void SwipeNormalized(double x1, double y1, double x2, double y2, int durationMs)
+    {
+        lock (_gate)
+        {
+            if (_selectedTid is not { } tid) return;
+            var a = ToPixel(x1, y1, _liveWidth, _liveHeight);
+            var b = ToPixel(x2, y2, _liveWidth, _liveHeight);
+            if (a is not { } p1 || b is not { } p2) return;
+            _ = Task.Run(async () =>
+            {
+                try { await _adb.SwipeAsync(tid, p1.X, p1.Y, p2.X, p2.Y, durationMs, CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception ex) { SetNotice($"滑动失败：{ex.Message}", isError: true); }
+            });
+        }
+    }
+
+    private static (int X, int Y)? ToPixel(double nx, double ny, int width, int height)
+    {
+        if (width <= 0 || height <= 0)
+            return null;
+        var x = (int)Math.Clamp(nx * width, 0, width - 1);
+        var y = (int)Math.Clamp(ny * height, 0, height - 1);
+        return (x, y);
     }
 
     private void ProcessLiveLogLine(int tid, string line)
@@ -875,7 +1053,11 @@ public sealed class WorkspaceService : IAsyncDisposable
                 _isBusy,
                 _busyText,
                 _toasts.ToArray(),
-                status);
+                status,
+                _mirrorVersion,
+                _liveFrame,
+                _liveWidth,
+                _liveHeight);
         }
     }
 
@@ -1204,9 +1386,10 @@ public sealed class WorkspaceService : IAsyncDisposable
         CancellationTokenSource[] perfCtsList;
         lock (_gate)
         {
-            liveTasks = _liveLogTasks.Values.Concat(_livePerfTasks.Values).ToArray();
-            perfCtsList = _livePerfCts.Values.ToArray();
+            liveTasks = _liveLogTasks.Values.Concat(_livePerfTasks.Values).Concat(_liveMirrorTasks.Values).ToArray();
+            perfCtsList = _livePerfCts.Values.Concat(_liveMirrorCts.Values).ToArray();
             _livePerfCts.Clear();
+            _liveMirrorCts.Clear();
         }
         foreach (var c in perfCtsList)
         {

@@ -1,3 +1,5 @@
+using Microsoft.UI.Xaml.Input;
+
 namespace DroidTrace.App.WinUI.Components;
 
 /// <summary>左侧设备画面面板：实时截图预览（自动首帧/手动刷新/F9 打点联动）与单侧折叠。</summary>
@@ -9,6 +11,12 @@ public static class MirrorPlaceholderPanel
         bool screenshotLoading,
         string? lastShot,
         string? screenshotError,
+        Microsoft.UI.Xaml.Media.ImageSource? liveFrame,
+        int liveW,
+        int liveH,
+        long liveVersion,
+        Action<double, double> onMirrorDown,
+        Action<double, double> onMirrorUp,
         bool collapsed,
         Action toggleCollapse,
         Action onScreenshot,
@@ -54,9 +62,36 @@ public static class MirrorPlaceholderPanel
                 .Grid(column: 2))
             .Set(g => g.ColumnSpacing = 8);
 
+        var hasLive = liveFrame is not null && liveW > 0 && liveH > 0;
         var hasShotFile = !string.IsNullOrEmpty(lastShot) && File.Exists(lastShot);
         Element viewportBody;
-        if (hasShotFile)
+        if (hasLive)
+        {
+            viewportBody = Grid(
+                columns: [GridSize.Star()],
+                rows: [GridSize.Star(), GridSize.Auto],
+                (Image("ms-appx:///Assets/AppIcon.ico") with { Stretch = "Uniform" })
+                    .AutomationName("实时设备画面")
+                    .HAlign(HorizontalAlignment.Stretch)
+                    .VAlign(VerticalAlignment.Stretch)
+                    .WithKey(liveVersion.ToString())
+                    .Set(img =>
+                    {
+                        if (!ReferenceEquals(img.Source, liveFrame))
+                            img.Source = liveFrame;
+                        img.Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform;
+                    })
+                    .OnPointerPressed((_, e) => { if (MapPoint(e, liveW, liveH) is { } p) onMirrorDown(p.X, p.Y); })
+                    .OnPointerReleased((_, e) => { if (MapPoint(e, liveW, liveH) is { } p) onMirrorUp(p.X, p.Y); })
+                    .Grid(row: 0),
+                Caption($"实时画面 · {liveW}×{liveH} · 点击或拖动可操作手机")
+                    .Foreground(Theme.SecondaryText)
+                    .FontFamily(UiKit.MonoFont)
+                    .HAlign(HorizontalAlignment.Center)
+                    .Grid(row: 1))
+                .Set(g => g.RowSpacing = 6);
+        }
+        else if (hasShotFile)
         {
             var fullPath = Path.GetFullPath(lastShot!);
             var fileUri = new Uri(fullPath).AbsoluteUri;
@@ -136,5 +171,30 @@ public static class MirrorPlaceholderPanel
                 viewport.Grid(row: 1))
                 .Set(g => g.RowSpacing = 12),
             padding: 12);
+    }
+
+    /// <summary>把指针位置映射为设备画面上的 0..1 归一化坐标（按 Uniform 缩放与留边校正）。</summary>
+    private static (double X, double Y)? MapPoint(PointerRoutedEventArgs e, int imageWidth, int imageHeight)
+    {
+        if (e.OriginalSource is not FrameworkElement fe)
+            return null;
+
+        var aw = fe.ActualWidth;
+        var ah = fe.ActualHeight;
+        if (aw <= 0 || ah <= 0 || imageWidth <= 0 || imageHeight <= 0)
+            return null;
+
+        var scale = Math.Min(aw / imageWidth, ah / imageHeight);
+        var dispW = imageWidth * scale;
+        var dispH = imageHeight * scale;
+        var offX = (aw - dispW) / 2;
+        var offY = (ah - dispH) / 2;
+
+        var pos = e.GetCurrentPoint(fe).Position;
+        var nx = (pos.X - offX) / dispW;
+        var ny = (pos.Y - offY) / dispH;
+        if (nx is < 0 or > 1 || ny is < 0 or > 1)
+            return null;
+        return (Math.Clamp(nx, 0, 1), Math.Clamp(ny, 0, 1));
     }
 }

@@ -77,6 +77,43 @@ public sealed class McpServer
                 ["command"] = StrProp("要执行的 shell 命令（例如 getprop ro.build.fingerprint 或 dumpsys activity top）。"),
             }, required: ["command"])),
         new(
+            "tap",
+            "在手机屏幕上点按指定像素坐标（Agent phone-use）。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+                ["x"] = IntProp("横坐标像素（设备屏幕坐标系）。"),
+                ["y"] = IntProp("纵坐标像素（设备屏幕坐标系）。"),
+            }, required: ["x", "y"])),
+        new(
+            "swipe",
+            "在手机屏幕上从起点滑动到终点（像素），可指定持续时间（毫秒），用于滚动/拖拽。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+                ["x1"] = IntProp("起点 X。"),
+                ["y1"] = IntProp("起点 Y。"),
+                ["x2"] = IntProp("终点 X。"),
+                ["y2"] = IntProp("终点 Y。"),
+                ["durationMs"] = IntProp("滑动持续时间毫秒（默认 300）。", 300),
+            }, required: ["x1", "y1", "x2", "y2"])),
+        new(
+            "input_text",
+            "向当前聚焦的输入框注入文本（ASCII 可靠；空格自动转义）。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+                ["text"] = StrProp("要输入的文本。"),
+            }, required: ["text"])),
+        new(
+            "key_event",
+            "发送 Android 按键事件（如 3=HOME、4=BACK、26=POWER、66=ENTER、187=APP_SWITCH）。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+                ["keyCode"] = IntProp("Android KeyEvent 键码。"),
+            }, required: ["keyCode"])),
+        new(
             "get_perf_snapshot",
             "采集目标 Android 设备的实时帧率 (FPS) 与 CPU / GPU / DDR 频率快照（支持连续 N 次 1Hz 采样与均值/峰值统计）。",
             ObjSchema(new Dictionary<string, object>
@@ -263,6 +300,27 @@ public sealed class McpServer
                 "run_adb_shell" => await _engine.RunShellAsync(
                     GetStr(args, "device"),
                     RequireStr(args, "command"),
+                    ct).ConfigureAwait(false),
+                "tap" => await _engine.TapAsync(
+                    GetStr(args, "device"),
+                    RequireInt(args, "x"),
+                    RequireInt(args, "y"),
+                    ct).ConfigureAwait(false),
+                "swipe" => await _engine.SwipeAsync(
+                    GetStr(args, "device"),
+                    RequireInt(args, "x1"),
+                    RequireInt(args, "y1"),
+                    RequireInt(args, "x2"),
+                    RequireInt(args, "y2"),
+                    GetInt(args, "durationMs", 300),
+                    ct).ConfigureAwait(false),
+                "input_text" => await _engine.InputTextAsync(
+                    GetStr(args, "device"),
+                    RequireStr(args, "text"),
+                    ct).ConfigureAwait(false),
+                "key_event" => await _engine.KeyEventAsync(
+                    GetStr(args, "device"),
+                    RequireInt(args, "keyCode"),
                     ct).ConfigureAwait(false),
                 "get_perf_snapshot" => await _engine.GetPerfSnapshotAsync(
                     GetStr(args, "device"),

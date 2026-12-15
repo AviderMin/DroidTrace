@@ -72,6 +72,13 @@ public sealed record CliShellDto(
     string Command,
     string Output);
 
+/// <summary>Agent phone-use 操作结果（点按/滑动/按键/文本）。</summary>
+public sealed record CliPhoneUseDto(
+    int TransportId,
+    string Serial,
+    string Action,
+    string? Output);
+
 public sealed record CliTcpIpDto(
     int TransportId,
     string Serial,
@@ -102,6 +109,10 @@ public interface IDroidTraceEngine
         string? outZipPath,
         CancellationToken ct = default);
     Task<CliShellDto> RunShellAsync(string? deviceSelector, string command, CancellationToken ct = default);
+    Task<CliPhoneUseDto> TapAsync(string? deviceSelector, int x, int y, CancellationToken ct = default);
+    Task<CliPhoneUseDto> SwipeAsync(string? deviceSelector, int x1, int y1, int x2, int y2, int durationMs = 300, CancellationToken ct = default);
+    Task<CliPhoneUseDto> KeyEventAsync(string? deviceSelector, int keyCode, CancellationToken ct = default);
+    Task<CliPhoneUseDto> InputTextAsync(string? deviceSelector, string text, CancellationToken ct = default);
     Task<CliPerfDto> GetPerfSnapshotAsync(
         string? deviceSelector,
         int samples = 1,
@@ -424,6 +435,35 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
         var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
         var output = await _adb.ShellAsync(dev.TransportId, command, ct).ConfigureAwait(false);
         return new CliShellDto(dev.TransportId, dev.Serial, command, output);
+    }
+
+    public async Task<CliPhoneUseDto> TapAsync(string? deviceSelector, int x, int y, CancellationToken ct = default)
+    {
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var output = await _adb.TapAsync(dev.TransportId, x, y, ct).ConfigureAwait(false);
+        return new CliPhoneUseDto(dev.TransportId, dev.Serial, "tap", output);
+    }
+
+    public async Task<CliPhoneUseDto> SwipeAsync(
+        string? deviceSelector, int x1, int y1, int x2, int y2, int durationMs = 300, CancellationToken ct = default)
+    {
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var output = await _adb.SwipeAsync(dev.TransportId, x1, y1, x2, y2, durationMs, ct).ConfigureAwait(false);
+        return new CliPhoneUseDto(dev.TransportId, dev.Serial, "swipe", output);
+    }
+
+    public async Task<CliPhoneUseDto> KeyEventAsync(string? deviceSelector, int keyCode, CancellationToken ct = default)
+    {
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var output = await _adb.KeyEventAsync(dev.TransportId, keyCode, ct).ConfigureAwait(false);
+        return new CliPhoneUseDto(dev.TransportId, dev.Serial, "key_event", output);
+    }
+
+    public async Task<CliPhoneUseDto> InputTextAsync(string? deviceSelector, string text, CancellationToken ct = default)
+    {
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var output = await _adb.InputTextAsync(dev.TransportId, text, ct).ConfigureAwait(false);
+        return new CliPhoneUseDto(dev.TransportId, dev.Serial, "input_text", output);
     }
 
     public async Task<CliPerfDto> GetPerfSnapshotAsync(

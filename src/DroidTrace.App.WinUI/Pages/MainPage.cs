@@ -44,10 +44,38 @@ public sealed class MainPage : Component
         var pausedRef = UseRef(paused);
         var perfPausedRef = UseRef(perfPaused);
         var activeTabRef = UseRef(activeTab);
+        var mirrorDownX = UseRef(double.NaN);
+        var mirrorDownY = UseRef(double.NaN);
+        var mirrorDownTick = UseRef(0L);
         capturingRef.Current = snap.Capturing;
         pausedRef.Current = paused;
         perfPausedRef.Current = perfPaused;
         activeTabRef.Current = activeTab;
+
+        void MirrorDown(double nx, double ny)
+        {
+            mirrorDownX.Current = nx;
+            mirrorDownY.Current = ny;
+            mirrorDownTick.Current = Environment.TickCount64;
+        }
+
+        void MirrorUp(double nx, double ny)
+        {
+            if (double.IsNaN(mirrorDownX.Current))
+                return;
+
+            var sx = mirrorDownX.Current;
+            var sy = mirrorDownY.Current;
+            var elapsed = Environment.TickCount64 - mirrorDownTick.Current;
+            mirrorDownX.Current = double.NaN;
+
+            var dx = nx - sx;
+            var dy = ny - sy;
+            if (dx * dx + dy * dy < 0.0004)
+                svc.TapNormalized(nx, ny);
+            else
+                svc.SwipeNormalized(sx, sy, nx, ny, (int)Math.Clamp(elapsed, 80, 2000));
+        }
 
         // 同步 WinUI 窗口根主题与系统标题栏主题（修复深色模式三键与弹层不一致问题）
         UseEffect(() =>
@@ -334,6 +362,12 @@ public sealed class MainPage : Component
                 snap.ScreenshotLoading,
                 snap.LastScreenshot,
                 snap.ScreenshotError,
+                snap.LiveMirrorFrame,
+                snap.LiveMirrorWidth,
+                snap.LiveMirrorHeight,
+                snap.LiveMirrorVersion,
+                MirrorDown,
+                MirrorUp,
                 mirrorCollapsed,
                 () => setMirrorCollapsed(!mirrorCollapsed),
                 Shot,
