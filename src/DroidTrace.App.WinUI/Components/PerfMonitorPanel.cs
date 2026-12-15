@@ -37,6 +37,15 @@ public static class PerfMonitorPanel
         var latest = perf.Latest;
         var stats = perf.Stats;
 
+        var kpiCards = Grid(
+            columns: [GridSize.Star(), GridSize.Star(), GridSize.Star(), GridSize.Star()],
+            rows: [GridSize.Auto],
+            BuildFpsCard(perf.UsingRoot, latest, stats).Grid(column: 0),
+            BuildCpuCard(latest).Grid(column: 1),
+            BuildGpuCard(perf.UsingRoot, latest, stats).Grid(column: 2),
+            BuildDdrCard(perf.UsingRoot, latest, stats).Grid(column: 3))
+            .Set(g => g.ColumnSpacing = 8);
+
         var modeBadge = perf.UsingRoot
             ? UiKit.StatusPill("\uE72E", "ROOT 完整采样 · 5 Hz (200ms)", Theme.SystemSuccessBackground, Theme.SystemSuccess)
             : UiKit.StatusPill("\uE8C9", "ADB 降级采样 · 5 Hz (200ms)", Theme.SystemCautionBackground, Theme.SystemCaution);
@@ -136,9 +145,10 @@ public static class PerfMonitorPanel
 
         return Grid(
             columns: [GridSize.Star()],
-            rows: [GridSize.Auto, GridSize.Star()],
-            toolbar.Grid(row: 0),
-            body.Grid(row: 1))
+            rows: [GridSize.Auto, GridSize.Auto, GridSize.Star()],
+            kpiCards.Grid(row: 0),
+            toolbar.Grid(row: 1),
+            body.Grid(row: 2))
             .Set(g => g.RowSpacing = 8);
     }
 
@@ -269,6 +279,152 @@ public static class PerfMonitorPanel
             .Padding(10, 8, 10, 8)
             .AutomationName(automationName);
     }
+
+    private static Element BuildFpsCard(bool usingRoot, PerfSample? latest, PerfStats stats)
+    {
+        var main = latest?.Fps is { } fps ? $"{fps:F1} fps" : "—";
+        var detail = stats.AvgFps.HasValue
+            ? $"均值 {stats.AvgFps:F1} · 最低 {stats.MinFps:F1}"
+            : usingRoot ? "息屏或无活跃帧刷新" : "需 ROOT 读取硬件帧率";
+        var badge = latest?.FpsSource ?? (usingRoot ? "drm_fps" : "需 ROOT");
+
+        return BuildKpiCard(
+            "帧率 (FPS)",
+            "\uE7F4",
+            main,
+            detail,
+            badge,
+            latest?.Fps.HasValue == true ? Theme.SystemSuccess : Theme.SecondaryText);
+    }
+
+    private static Element BuildCpuCard(PerfSample? latest)
+    {
+        Element body;
+        if (latest is null || latest.CpuClusters.Count == 0)
+        {
+            body = VStack(4,
+                Subtitle("—").Foreground(Theme.SecondaryText),
+                Caption("等待 CPU 节点采样…").Foreground(Theme.TertiaryText));
+        }
+        else
+        {
+            var rows = latest.CpuClusters.Select(c =>
+            {
+                var pct = c.MaxMhz > 0 ? Math.Clamp(c.CurrentMhz * 100.0 / c.MaxMhz, 0, 100) : 0;
+                return VStack(2,
+                    Grid(
+                        columns: [GridSize.Auto, GridSize.Star()],
+                        rows: [GridSize.Auto],
+                        Caption(c.Label)
+                            .SemiBold()
+                            .FontFamily(UiKit.MonoFont)
+                            .Foreground(Theme.PrimaryText)
+                            .Grid(column: 0),
+                        UiKit.TabularText(
+                            Caption($"{c.CurrentMhz}/{c.MaxMhz} MHz")
+                                .FontFamily(UiKit.MonoFont)
+                                .Foreground(Theme.SecondaryText))
+                            .HAlign(HorizontalAlignment.Right)
+                            .Grid(column: 1))
+                        .Set(g => g.ColumnSpacing = 6),
+                    Progress(pct)
+                        .HAlign(HorizontalAlignment.Stretch)
+                        .MinHeight(4)
+                        .Height(4));
+            }).ToArray<Element?>();
+
+            body = VStack(4, rows);
+        }
+
+        return Border(
+            VStack(6,
+                HStack(6,
+                    UiKit.Glyph("\uE950", 12).Foreground(Theme.AccentText).VAlign(VerticalAlignment.Center),
+                    Caption("CPU 频率").SemiBold().Foreground(Theme.SecondaryText).VAlign(VerticalAlignment.Center)),
+                body))
+            .Background(Theme.LayerFill)
+            .WithBorder(Theme.SurfaceStroke, 1)
+            .CornerRadius(8)
+            .Padding(12, 10, 12, 10);
+    }
+
+    private static Element BuildGpuCard(bool usingRoot, PerfSample? latest, PerfStats stats)
+    {
+        var main = latest?.GpuMhz is { } mhz ? $"{mhz} MHz" : "—";
+        string detail;
+        if (latest?.GpuMhz is not null)
+        {
+            var busyPart = latest.GpuBusyPercent is { } b ? $"负载 {b}%" : null;
+            var maxPart = latest.GpuMaxMhz is { } mx ? $"上限 {mx} MHz" : null;
+            var avgPart = stats.PeakGpuMhz is { } pk ? $"峰值 {pk} MHz" : null;
+            detail = string.Join(" · ", new[] { busyPart, maxPart ?? avgPart }.Where(s => s is not null));
+            if (string.IsNullOrEmpty(detail))
+                detail = "正在采样";
+        }
+        else
+        {
+            detail = usingRoot ? "未检测到 GPU 频率节点" : "需 ROOT 读取 kgsl / devfreq";
+        }
+
+        return BuildKpiCard(
+            "GPU 频率",
+            "\uE7FC",
+            main,
+            detail,
+            latest?.GpuSource ?? (usingRoot ? "gpu" : "需 ROOT"),
+            latest?.GpuMhz.HasValue == true ? Theme.PrimaryText : Theme.SecondaryText);
+    }
+
+    private static Element BuildDdrCard(bool usingRoot, PerfSample? latest, PerfStats stats)
+    {
+        var unit = latest?.DdrUnit ?? stats.DdrUnit ?? "MHz";
+        var main = latest?.DdrValue is { } ddr ? $"{ddr:0.#} {unit}" : "—";
+        var detail = stats.AvgDdr.HasValue
+            ? $"均值 {stats.AvgDdr:0.#} · 峰值 {stats.PeakDdr:0.#} {unit}"
+            : usingRoot ? "未检测到 DDR 节点" : "需 ROOT 读取 DDR 节点";
+
+        return BuildKpiCard(
+            "DDR 频率 / 带宽",
+            "\uE964",
+            main,
+            detail,
+            latest?.DdrSource ?? (usingRoot ? "ddr" : "需 ROOT"),
+            latest?.DdrValue.HasValue == true ? Theme.PrimaryText : Theme.SecondaryText);
+    }
+
+    private static Element BuildKpiCard(
+        string title,
+        string glyph,
+        string mainValue,
+        string detail,
+        string sourceTag,
+        ThemeRef valueColor) =>
+        Border(
+            VStack(6,
+                Grid(
+                    columns: [GridSize.Auto, GridSize.Star(), GridSize.Auto],
+                    rows: [GridSize.Auto],
+                    UiKit.Glyph(glyph, 12).Foreground(Theme.AccentText).VAlign(VerticalAlignment.Center).Grid(column: 0),
+                    Caption(title).SemiBold().Foreground(Theme.SecondaryText).VAlign(VerticalAlignment.Center).Grid(column: 1),
+                    Border(Caption(sourceTag).Foreground(Theme.SecondaryText).FontFamily(UiKit.MonoFont))
+                        .Background(Theme.SystemNeutralBackground)
+                        .CornerRadius(4)
+                        .Padding(6, 1, 6, 1)
+                        .Grid(column: 2))
+                    .Set(g => g.ColumnSpacing = 6),
+                UiKit.TabularText(
+                    Subtitle(mainValue)
+                        .Foreground(valueColor)
+                        .FontFamily(UiKit.MonoFont)
+                        .TextTrimming(TextTrimming.CharacterEllipsis)),
+                UiKit.TabularText(
+                    Caption(detail)
+                        .Foreground(Theme.SecondaryText)
+                        .TextTrimming(TextTrimming.CharacterEllipsis))))
+            .Background(Theme.LayerFill)
+            .WithBorder(Theme.SurfaceStroke, 1)
+            .CornerRadius(8)
+            .Padding(12, 10, 12, 10);
 
     private static double NiceMax(double raw)
     {
