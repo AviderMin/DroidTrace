@@ -10,7 +10,7 @@
   <Identity
     Name="AviderMin.DroidTrace"
     Publisher="CN=BBD3BA0A-0CEC-419C-A0D8-D429C7E33E43"
-    Version="0.1.0.0" />
+    Version="1.0.1.0" />
 
   <mp:PhoneIdentity PhoneProductId="F0736A60-C6A8-48B6-9634-9307D401803C" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 

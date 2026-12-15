@@ -16,11 +16,17 @@ try {
         throw "ADB USB driver INF not found: $infPath"
     }
 
-    foreach ($cat in @('androidwinusba64.cat', 'androidwinusb86.cat')) {
+    $requiredCats = if ([Environment]::Is64BitOperatingSystem) { @('androidwinusba64.cat') } else { @('androidwinusb86.cat') }
+    foreach ($cat in $requiredCats) {
         $catPath = Join-Path $driverDir $cat
         if (!(Test-Path -LiteralPath $catPath)) {
             throw "ADB USB driver catalog not found: $catPath"
         }
+    }
+
+    $presentCats = @('androidwinusba64.cat', 'androidwinusb86.cat') | Where-Object { Test-Path -LiteralPath (Join-Path $driverDir $_) }
+    foreach ($cat in $presentCats) {
+        $catPath = Join-Path $driverDir $cat
         $sig = Get-AuthenticodeSignature -LiteralPath $catPath
         if ($sig.Status -ne 'Valid') {
             throw "ADB USB driver signature invalid for ${cat}: $($sig.Status)"

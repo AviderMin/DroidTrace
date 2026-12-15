@@ -109,6 +109,17 @@ Third-party components retain their own licenses and notices.
 "@ | Set-Content -LiteralPath (Join-Path $payload 'SOURCE.txt') -Encoding utf8
 
 $resolvedPayload = [IO.Path]::GetFullPath($payload).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+# 裁剪除中英文外的第三方/系统卫星语言资源目录（仅包含 .mui / .resources.dll 的纯语言目录）
+$keepLocales = @('en', 'en-US', 'zh-Hans', 'zh-CN')
+Get-ChildItem -LiteralPath $payload -Directory | Where-Object {
+    $_.Name -match '^[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$' -and $keepLocales -notcontains $_.Name
+} | ForEach-Object {
+    $files = @(Get-ChildItem -LiteralPath $_.FullName -Recurse -File)
+    if ($files.Count -gt 0 -and ($files | Where-Object { $_.Name -notmatch '\.(mui|resources\.dll)$' }).Count -eq 0) {
+        Remove-Item -LiteralPath $_.FullName -Recurse -Force
+    }
+}
+
 Get-ChildItem -LiteralPath $payload -Filter '*.pdb' -Recurse -File | ForEach-Object {
     if (!$_.FullName.StartsWith($resolvedPayload, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Symbol path is outside the publish payload.'

@@ -110,7 +110,7 @@ try {
         if (!(Test-Path -LiteralPath (Join-Path $payload $required))) { throw "Bundled ADB asset missing: $required" }
     }
 
-    # x64 安装包附带官方签名的 Google Android USB 驱动与提权安装脚本
+    # x64 安装包附带官方签名的 Google Android USB 驱动（仅含 amd64 文件以精简体积）与提权安装脚本
     if ($Architecture -ne 'arm64') {
         $drvVendor = Join-Path $repoRoot 'packaging/vendor/usb_driver'
         if (!(Test-Path -LiteralPath (Join-Path $drvVendor 'android_winusb.inf'))) {
@@ -118,14 +118,35 @@ try {
         }
         $drvDest = Join-Path $payload 'drivers/usb_driver'
         $null = New-Item -ItemType Directory -Path $drvDest -Force
-        Copy-Item -Path (Join-Path $drvVendor '*') -Destination $drvDest -Recurse -Force
+        foreach ($drvFile in @('android_winusb.inf', 'androidwinusba64.cat', 'source.properties')) {
+            $srcFile = Join-Path $drvVendor $drvFile
+            if (Test-Path -LiteralPath $srcFile) {
+                Copy-Item -LiteralPath $srcFile -Destination (Join-Path $drvDest $drvFile) -Force
+            }
+        }
+        $amd64Src = Join-Path $drvVendor 'amd64'
+        if (!(Test-Path -LiteralPath $amd64Src)) {
+            throw "Bundled USB driver directory is missing amd64 folder: $amd64Src"
+        }
+        Copy-Item -LiteralPath $amd64Src -Destination $drvDest -Recurse -Force
         Copy-Item -LiteralPath (Join-Path $repoRoot 'packaging/install-adb-driver.ps1') -Destination (Join-Path $payload 'drivers/install-adb-driver.ps1') -Force
-        foreach ($required in @('drivers/install-adb-driver.ps1', 'drivers/usb_driver/android_winusb.inf', 'drivers/usb_driver/androidwinusba64.cat', 'drivers/usb_driver/androidwinusb86.cat')) {
+        foreach ($required in @('drivers/install-adb-driver.ps1', 'drivers/usb_driver/android_winusb.inf', 'drivers/usb_driver/androidwinusba64.cat', 'drivers/usb_driver/amd64/WdfCoInstaller01009.dll')) {
             if (!(Test-Path -LiteralPath (Join-Path $payload $required))) { throw "Bundled USB driver asset missing: $required" }
         }
     }
 
     $resolvedPayload = [IO.Path]::GetFullPath($payload).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+    # 裁剪除中英文外的第三方/系统卫星语言资源目录（仅包含 .mui / .resources.dll 的纯语言目录）
+    $keepLocales = @('en', 'en-US', 'zh-Hans', 'zh-CN')
+    Get-ChildItem -LiteralPath $payload -Directory | Where-Object {
+        $_.Name -match '^[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$' -and $keepLocales -notcontains $_.Name
+    } | ForEach-Object {
+        $files = @(Get-ChildItem -LiteralPath $_.FullName -Recurse -File)
+        if ($files.Count -gt 0 -and ($files | Where-Object { $_.Name -notmatch '\.(mui|resources\.dll)$' }).Count -eq 0) {
+            Remove-Item -LiteralPath $_.FullName -Recurse -Force
+        }
+    }
+
     Get-ChildItem -LiteralPath $payload -Filter '*.pdb' -Recurse -File | ForEach-Object {
         if (!$_.FullName.StartsWith($resolvedPayload, [StringComparison]::OrdinalIgnoreCase)) {
             throw 'Symbol path is outside the publish payload.'
