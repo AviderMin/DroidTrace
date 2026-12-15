@@ -9,6 +9,7 @@ public static class PerfMonitorPanel
     private const double ChartWidth = 430;
     private const double ChartHeight = 148;
     private const int MaxPoints = 100; // 200ms 一点，约 20 秒窗口
+    private const double DefaultFpsAxisMax = 120; // FPS 无硬件上限字段，默认按 120Hz 量程
 
     private static readonly Windows.UI.Color[] ClusterPalette =
     [
@@ -87,21 +88,29 @@ public static class PerfMonitorPanel
                 ? (int)Math.Round(latest.CpuClusters.Average(c => c.CurrentMhz))
                 : (int?)null;
 
+            // 各指标量程上界 = 当前机型的硬件最大值（CPU 取各集群最大频率的峰值）。
+            var cpuAxisMax = window.SelectMany(s => s.CpuClusters)
+                .Select(c => (double)c.MaxMhz)
+                .DefaultIfEmpty(0)
+                .Max();
+            var gpuAxisMax = window.Select(s => (double)(s.GpuMaxMhz ?? 0)).DefaultIfEmpty(0).Max();
+            var ddrAxisMax = window.Select(s => s.DdrMaxValue ?? 0).DefaultIfEmpty(0).Max();
+
             var fpsCard = BuildChartCard(
                 "帧率 (FPS)", latest?.Fps is { } f ? $"{f:F1} fps" : "—", "fps", window,
-                new List<LineSeries> { new("FPS", s => s.Fps, FpsColor) }, "帧率折线图");
+                new List<LineSeries> { new("FPS", s => s.Fps, FpsColor) }, DefaultFpsAxisMax, "帧率折线图");
 
             var cpuCard = BuildChartCard(
                 "CPU 频率", cpuAvg is { } ca ? $"均 {ca} MHz" : "—", "MHz", window,
-                BuildCpuSeries(window), "CPU 频率折线图");
+                BuildCpuSeries(window), cpuAxisMax, "CPU 频率折线图");
 
             var gpuCard = BuildChartCard(
                 "GPU 频率", latest?.GpuMhz is { } gm ? $"{gm} MHz" : "—", "MHz", window,
-                new List<LineSeries> { new("GPU", s => s.GpuMhz is { } v ? v : null, GpuColor) }, "GPU 频率折线图");
+                new List<LineSeries> { new("GPU", s => s.GpuMhz is { } v ? v : null, GpuColor) }, gpuAxisMax, "GPU 频率折线图");
 
             var ddrCard = BuildChartCard(
                 "DDR 频率 / 带宽", latest?.DdrValue is { } dv ? $"{dv:0.#} {ddrUnit}" : "—", ddrUnit, window,
-                new List<LineSeries> { new("DDR", s => s.DdrValue, DdrColor) }, "DDR 折线图");
+                new List<LineSeries> { new("DDR", s => s.DdrValue, DdrColor) }, ddrAxisMax, "DDR 折线图");
 
             var row1 = Grid(
                 columns: [GridSize.Star(), GridSize.Star()],
@@ -183,18 +192,23 @@ public static class PerfMonitorPanel
         string unit,
         IReadOnlyList<PerfSample> window,
         IReadOnlyList<LineSeries> series,
+        double hardwareMax,
         string automationName)
     {
         const double padL = 42, padR = 10, padT = 8, padB = 12;
         var plotW = ChartWidth - padL - padR;
         var plotH = ChartHeight - padT - padB;
 
-        var max = 1.0;
+        var observedMax = 0.0;
         foreach (var s in series)
             foreach (var s2 in window)
-                if (s.Value(s2) is { } v && v > max)
-                    max = v;
-        max = NiceMax(max);
+                if (s.Value(s2) is { } v && v > observedMax)
+                    observedMax = v;
+
+        // 量程固定为 [0, 机型最大值]；无硬件上限或数据越界时回退到观测值的整齐上限。
+        var max = hardwareMax > 0 ? hardwareMax : NiceMax(observedMax);
+        if (max < observedMax)
+            max = NiceMax(observedMax);
 
         var children = new List<Element>();
         var gridBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(36, 128, 128, 128));
