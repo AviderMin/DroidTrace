@@ -100,4 +100,20 @@ public sealed class ScrcpyVideoStreamTests
         Assert.AreEqual(4u, BinaryPrimitives.ReadUInt32BigEndian(avcc.AsSpan(0)));
         Assert.AreEqual(2u, BinaryPrimitives.ReadUInt32BigEndian(avcc.AsSpan(8)));
     }
+
+    [TestMethod]
+    public void AnnexB_SplitHandlesLeadingZeroPaddingAndConsecutiveStartCodes()
+    {
+        var data = new byte[]
+        {
+            0, 0, 0, 0, 1, 0x67, 0x42, // 前导 zero_byte + 4 字节起始码 + NAL1
+            0, 0, 1,                   // 空段后紧跟下一帧起始码
+            0, 0, 0, 1, 0x68, 0xCE,    // 4 字节起始码 + NAL2
+        };
+
+        var nals = AnnexB.SplitNalUnits(data);
+        Assert.HasCount(2, nals);
+        CollectionAssert.AreEqual(new byte[] { 0x67, 0x42 }, nals[0]);
+        CollectionAssert.AreEqual(new byte[] { 0x68, 0xCE }, nals[1]);
+    }
 }

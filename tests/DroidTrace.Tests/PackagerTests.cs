@@ -122,4 +122,18 @@ public sealed class PackagerTests
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
+
+    [TestMethod]
+    public void ManifestBuilder_ResolvesAppVersionFromAssembly()
+    {
+        var manifest = ManifestBuilder.Build(
+            device: null,
+            mode: CaptureMode.Adb,
+            startedAt: DateTimeOffset.UtcNow,
+            stoppedAt: DateTimeOffset.UtcNow,
+            capabilities: Array.Empty<Capability>(),
+            files: Array.Empty<ManifestFile>());
+
+        Assert.AreEqual("0.1.0", manifest.AppVersion);
+    }
 }

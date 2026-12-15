@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -14,7 +15,7 @@ public sealed record CaptureManifest
 {
     public int SchemaVersion { get; init; } = 1;
     public string ToolName { get; init; } = "DroidTrace";
-    public string AppVersion { get; init; } = "0.1.0";
+    public string AppVersion { get; init; } = ManifestBuilder.ResolveAppVersion();
     public DeviceSummary? Device { get; init; }
     public string Mode { get; init; } = "ADB";
     public DateTimeOffset StartedAt { get; init; }
@@ -87,6 +88,19 @@ public static class ManifestBuilder
     }
 
     public static string Serialize(CaptureManifest manifest) => JsonSerializer.Serialize(manifest, JsonOptions);
+
+    internal static string ResolveAppVersion()
+    {
+        var asm = typeof(ManifestBuilder).Assembly;
+        var info = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var plus = info.IndexOf('+');
+            return plus > 0 ? info[..plus] : info;
+        }
+        var ver = asm.GetName().Version;
+        return ver is not null ? ver.ToString(3) : "0.1.0";
+    }
 
     /// <summary>只写不读的接收器：一边累计 SHA256，一边统计字节数，不驻留内容。</summary>
     private sealed class HashingSink : Stream

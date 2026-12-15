@@ -149,7 +149,7 @@ public static class AnnexB
         {
             if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1)
             {
-                if (i > 0 && data[i - 1] == 0)
+                if (i > from && data[i - 1] == 0)
                 {
                     codeLen = 4;
                     return i - 1;
