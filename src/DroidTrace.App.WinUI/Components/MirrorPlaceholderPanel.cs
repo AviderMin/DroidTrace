@@ -84,7 +84,7 @@ public static class MirrorPlaceholderPanel
                     .OnPointerPressed((_, e) => { if (MapPoint(e, liveW, liveH) is { } p) onMirrorDown(p.X, p.Y); })
                     .OnPointerReleased((_, e) => { if (MapPoint(e, liveW, liveH) is { } p) onMirrorUp(p.X, p.Y); })
                     .Grid(row: 0),
-                Caption($"实时画面 · {liveW}×{liveH} · 点击或拖动可操作手机")
+                Caption($"实时画面 · {liveW}×{liveH} · #{liveVersion} · 点击或拖动可操作手机")
                     .Foreground(Theme.SecondaryText)
                     .FontFamily(UiKit.MonoFont)
                     .HAlign(HorizontalAlignment.Center)

@@ -25,6 +25,9 @@ public sealed class CliAndMcpTests
         public Task<CliScreenshotDto> TakeScreenshotAsync(string? deviceSelector, string? outPath, CancellationToken ct = default)
             => Task.FromResult(new CliScreenshotDto(7, "SN123", outPath ?? "shot.png", 1024));
 
+        public Task<byte[]> GetScreenPngAsync(string? deviceSelector, CancellationToken ct = default)
+            => Task.FromResult(new byte[] { 1, 2, 3 });
+
         public Task<CliCaptureDto> CaptureBugreportAsync(string? deviceSelector, int durationSeconds, CapturePreset preset, bool redact, string? outZipPath, CancellationToken ct = default)
             => Task.FromResult(new CliCaptureDto(7, "SN123", "Pixel 9", "Root", preset.ToString(), redact, durationSeconds, outZipPath ?? "out.zip", 2048, "# Report", []));
 
@@ -132,7 +135,7 @@ public sealed class CliAndMcpTests
 
         using var listDoc = JsonDocument.Parse(lines[2]);
         var tools = listDoc.RootElement.GetProperty("result").GetProperty("tools");
-        Assert.AreEqual(16, tools.GetArrayLength());
+        Assert.AreEqual(17, tools.GetArrayLength());
 
         using var callDoc = JsonDocument.Parse(lines[3]);
         Assert.IsFalse(callDoc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
@@ -209,5 +212,22 @@ public sealed class CliAndMcpTests
         var text = result.GetProperty("content")[0].GetProperty("text").GetString()!;
         StringAssert.Contains(text, "\"action\": \"tap\"");
         StringAssert.Contains(text, "10,20");
+    }
+
+    [TestMethod]
+    public async Task McpServer_GetScreen_ReturnsImageContent()
+    {
+        var server = new McpServer(new FakeEngine());
+        const string request =
+            """{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"get_screen","arguments":{}}}""";
+
+        var response = await server.ProcessLineAsync(request);
+        Assert.IsNotNull(response);
+
+        using var doc = JsonDocument.Parse(response!);
+        var content = doc.RootElement.GetProperty("result").GetProperty("content");
+        Assert.AreEqual("image", content[0].GetProperty("type").GetString());
+        Assert.AreEqual("image/png", content[0].GetProperty("mimeType").GetString());
+        Assert.AreEqual(Convert.ToBase64String(new byte[] { 1, 2, 3 }), content[0].GetProperty("data").GetString());
     }
 }

@@ -58,6 +58,13 @@ public sealed class McpServer
                 ["outPath"] = StrProp("可选：输出 PNG 文件路径；省略则自动写入本地导出目录。"),
             })),
         new(
+            "get_screen",
+            "截取 Android 设备当前屏幕并直接返回 PNG 图片（base64 image content），供 Agent 观察手机画面。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+            })),
+        new(
             "capture_bugreport",
             "按指定时长与预设采集 Android 设备诊断日志/堆栈/快照并打包为标准化 ZIP（含 summary.md 与 manifest.json）。",
             ObjSchema(new Dictionary<string, object>
@@ -278,6 +285,30 @@ public sealed class McpServer
 
         if (!ToolDefinitions.Any(t => t.Name == name))
             return SerializeError(id, -32602, $"Unknown tool: {name}");
+
+        if (name == "get_screen")
+        {
+            try
+            {
+                var png = await _engine.GetScreenPngAsync(GetStr(args, "device"), ct).ConfigureAwait(false);
+                return SerializeResult(id, new
+                {
+                    content = new object[]
+                    {
+                        new { type = "image", data = Convert.ToBase64String(png), mimeType = "image/png" },
+                    },
+                    isError = false,
+                });
+            }
+            catch (Exception ex)
+            {
+                return SerializeResult(id, new
+                {
+                    content = new object[] { new { type = "text", text = ex.Message } },
+                    isError = true,
+                });
+            }
+        }
 
         try
         {

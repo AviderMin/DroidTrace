@@ -101,6 +101,7 @@ public interface IDroidTraceEngine
     Task<CliDeviceInfoDto> GetDeviceInfoAsync(string? deviceSelector, CancellationToken ct = default);
     Task<CliProbeDto> ProbeDeviceAsync(string? deviceSelector, CancellationToken ct = default);
     Task<CliScreenshotDto> TakeScreenshotAsync(string? deviceSelector, string? outPath, CancellationToken ct = default);
+    Task<byte[]> GetScreenPngAsync(string? deviceSelector, CancellationToken ct = default);
     Task<CliCaptureDto> CaptureBugreportAsync(
         string? deviceSelector,
         int durationSeconds,
@@ -297,6 +298,19 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
         }
 
         return new CliScreenshotDto(dev.TransportId, dev.Serial, target, new FileInfo(target).Length);
+    }
+
+    /// <summary>截取当前屏幕 PNG 原始字节（供 MCP 直接返回图像给 Agent 观察）。</summary>
+    public async Task<byte[]> GetScreenPngAsync(string? deviceSelector, CancellationToken ct = default)
+    {
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var stream = await _adb.ExecOutAsync(dev.TransportId, "screencap -p", ct).ConfigureAwait(false);
+        await using (stream.ConfigureAwait(false))
+        using (var ms = new MemoryStream())
+        {
+            await stream.CopyToAsync(ms, ct).ConfigureAwait(false);
+            return ms.ToArray();
+        }
     }
 
     public async Task<CliCaptureDto> CaptureBugreportAsync(
