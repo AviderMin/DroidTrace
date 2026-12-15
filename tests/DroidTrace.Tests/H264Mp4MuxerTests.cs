@@ -78,4 +78,30 @@ public sealed class H264Mp4MuxerTests
         using var ms = new MemoryStream();
         Assert.ThrowsExactly<ArgumentException>(() => H264Mp4Muxer.Write(ms, Config, Array.Empty<VideoFrame>()));
     }
+
+    [TestMethod]
+    public void Mp4Muxer_Hevc_WritesHvc1Sample()
+    {
+        var hevcConfig = new byte[]
+        {
+            0, 0, 0, 1, 0x40, 0x01, 0x0C, 0x01,                                   // VPS (type 32)
+            0, 0, 0, 1, 0x42, 0x01, 0x01, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x78, 0x00, // SPS (>=15B)
+            0, 0, 0, 1, 0x44, 0x01, 0xC0,                                         // PPS (type 34)
+        };
+        var frames = new[]
+        {
+            new VideoFrame(0, true, new byte[] { 0, 0, 0, 1, 0x26, 0x01, 0xAA }),
+            new VideoFrame(33333, false, new byte[] { 0, 0, 0, 1, 0x02, 0x01, 0xBB }),
+        };
+
+        using var ms = new MemoryStream();
+        Mp4Muxer.Write(ms, Mp4Codec.H265, hevcConfig, frames, width: 1920, height: 1080);
+        var bytes = ms.ToArray();
+
+        Assert.IsTrue(IndexOfAscii(bytes, "hvc1") > 0, "应含 hvc1 样本入口");
+        Assert.IsTrue(IndexOfAscii(bytes, "hvcC") > 0, "应含 hvcC 配置");
+        var i = IndexOfAscii(bytes, "stsz");
+        Assert.IsTrue(i > 0);
+        Assert.AreEqual(2u, BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(i + 12)));
+    }
 }

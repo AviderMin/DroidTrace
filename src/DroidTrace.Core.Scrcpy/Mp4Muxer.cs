@@ -6,16 +6,24 @@ namespace DroidTrace.Core.Scrcpy;
 /// <summary>一个待封装的编码帧（Annex-B 码流）。</summary>
 public sealed record VideoFrame(long PtsMicros, bool IsKeyFrame, byte[] AnnexBPayload);
 
+/// <summary>MP4 封装编码类型。</summary>
+public enum Mp4Codec
+{
+    H264,
+    H265,
+}
+
 /// <summary>
-/// 纯 C# 的 H.264 Annex-B → MP4 封装（avc1 / avcC）。
+/// 纯 C# 的 Annex-B → MP4 封装（H.264: avc1/avcC；H.265: hvc1/hvcC）。
 /// 逐帧把 Annex-B 转为 AVCC 样本写入 mdat，并生成最小可用 moov
 /// （mvhd/trak/tkhd/mdia/mdhd/hdlr/minf/vmhd/dinf/stbl/stsd/stts/stss/stsc/stsz/stco）。
-/// 说明：H.265（hvc1/hvcC）待后续实现；width/height 为容器展示值，可传 0（解码尺寸以 SPS 为准）。
+/// width/height 为容器展示值，可传 0（解码尺寸以 SPS 为准）。
 /// </summary>
-public static class H264Mp4Muxer
+public static class Mp4Muxer
 {
     public static void Write(
         Stream output,
+        Mp4Codec codec,
         byte[] codecConfigAnnexB,
         IReadOnlyList<VideoFrame> frames,
         int timescale = 1_000_000,
@@ -30,15 +38,16 @@ public static class H264Mp4Muxer
         if (timescale <= 0)
             throw new ArgumentOutOfRangeException(nameof(timescale));
 
-        var (sps, pps) = ExtractSpsPps(codecConfigAnnexB);
+        var sampleEntry = codec == Mp4Codec.H264
+            ? BuildAvc1(BuildAvcC(codecConfigAnnexB), width, height)
+            : BuildHvc1(BuildHvcC(codecConfigAnnexB), width, height);
 
         var samples = new byte[frames.Count][];
         var sizes = new int[frames.Count];
         var mdatPayload = 0;
         for (var i = 0; i < frames.Count; i++)
         {
-            var nals = AnnexB.SplitNalUnits(frames[i].AnnexBPayload);
-            var avcc = AnnexB.ToAvccSample(nals);
+            var avcc = AnnexB.ToAvccSample(AnnexB.SplitNalUnits(frames[i].AnnexBPayload));
             samples[i] = avcc;
             sizes[i] = avcc.Length;
             mdatPayload += avcc.Length;
@@ -47,8 +56,8 @@ public static class H264Mp4Muxer
         var (deltas, totalDuration) = BuildTiming(frames, timescale);
 
         var ftyp = BuildFtyp();
-        var firstSampleOffset = (uint)(ftyp.Length + 8); // ftyp + mdat 头
-        var moov = BuildMoov(sps, pps, sizes, deltas, frames, totalDuration, timescale, width, height, firstSampleOffset);
+        var firstSampleOffset = (uint)(ftyp.Length + 8);
+        var moov = BuildMoov(sampleEntry, sizes, deltas, frames, totalDuration, timescale, width, height, firstSampleOffset);
 
         output.Write(ftyp, 0, ftyp.Length);
         WriteU32(output, (uint)(8 + mdatPayload));
@@ -58,7 +67,9 @@ public static class H264Mp4Muxer
         output.Write(moov, 0, moov.Length);
     }
 
-    private static (byte[] Sps, byte[] Pps) ExtractSpsPps(byte[] config)
+    // ---- 编解码配置 ----
+
+    private static (byte[] Sps, byte[] Pps) ExtractAvcConfig(byte[] config)
     {
         byte[]? sps = null, pps = null;
         foreach (var nal in AnnexB.SplitNalUnits(config))
@@ -69,9 +80,78 @@ public static class H264Mp4Muxer
             else if (type == 8) pps = nal;
         }
         if (sps is null || sps.Length < 4 || pps is null)
-            throw new InvalidDataException("codec config 缺少有效的 SPS/PPS。");
+            throw new InvalidDataException("H.264 codec config 缺少有效的 SPS/PPS。");
         return (sps, pps);
     }
+
+    private static (byte[] Vps, byte[] Sps, byte[] Pps) ExtractHevcConfig(byte[] config)
+    {
+        byte[]? vps = null, sps = null, pps = null;
+        foreach (var nal in AnnexB.SplitNalUnits(config))
+        {
+            if (nal.Length < 2) continue;
+            var type = (nal[0] >> 1) & 0x3F;
+            if (type == 32) vps = nal;
+            else if (type == 33) sps = nal;
+            else if (type == 34) pps = nal;
+        }
+        if (vps is null || sps is null || sps.Length < 15 || pps is null)
+            throw new InvalidDataException("H.265 codec config 缺少有效的 VPS/SPS/PPS。");
+        return (vps, sps, pps);
+    }
+
+    private static byte[] BuildAvcC(byte[] configAnnexB)
+    {
+        var (sps, pps) = ExtractAvcConfig(configAnnexB);
+        using var p = new MemoryStream();
+        p.WriteByte(1);
+        p.WriteByte(sps[1]);
+        p.WriteByte(sps[2]);
+        p.WriteByte(sps[3]);
+        p.WriteByte(0xFF); // lengthSizeMinusOne = 3
+        p.WriteByte(0xE1); // numSPS = 1
+        WriteU16(p, (ushort)sps.Length);
+        p.Write(sps, 0, sps.Length);
+        p.WriteByte(1);    // numPPS = 1
+        WriteU16(p, (ushort)pps.Length);
+        p.Write(pps, 0, pps.Length);
+        return Box("avcC", p.ToArray());
+    }
+
+    private static byte[] BuildHvcC(byte[] configAnnexB)
+    {
+        var (vps, sps, pps) = ExtractHevcConfig(configAnnexB);
+        using var p = new MemoryStream();
+        p.WriteByte(1); // configurationVersion
+        int profileSpace = (sps[3] >> 6) & 0x03;
+        int tier = (sps[3] >> 5) & 0x01;
+        int profileIdc = sps[3] & 0x1F;
+        p.WriteByte((byte)((profileSpace << 6) | (tier << 5) | profileIdc));
+        p.Write(sps, 4, 4);  // general_profile_compatibility_flags
+        p.Write(sps, 8, 6);  // general_constraint_indicator_flags
+        p.WriteByte(sps[14]); // general_level_idc
+        p.WriteByte(0xF0); p.WriteByte(0x00); // min_spatial_segmentation_idc = 0
+        p.WriteByte(0xFC);                    // parallelismType = 0
+        p.WriteByte(0xFD);                    // chromaFormat = 1 (4:2:0)
+        p.WriteByte(0xF8);                    // bitDepthLumaMinus8 = 0
+        p.WriteByte(0xF8);                    // bitDepthChromaMinus8 = 0
+        p.WriteByte(0); p.WriteByte(0);       // avgFrameRate = 0
+        // constantFrameRate=0 | numTemporalLayers=1 | temporalIdNested=1 | lengthSizeMinusOne=3
+        p.WriteByte((byte)((0 << 6) | (1 << 3) | (1 << 2) | 3));
+
+        var arrays = new (int Type, byte[] Nal)[] { (32, vps), (33, sps), (34, pps) };
+        p.WriteByte((byte)arrays.Length); // numOfArrays
+        foreach (var (type, nal) in arrays)
+        {
+            p.WriteByte((byte)(0x80 | (type & 0x3F))); // array_completeness=1, reserved=0, NAL_unit_type
+            WriteU16(p, 1);                            // numNalus
+            WriteU16(p, (ushort)nal.Length);
+            p.Write(nal, 0, nal.Length);
+        }
+        return Box("hvcC", p.ToArray());
+    }
+
+    // ---- moov ----
 
     private static (int[] Deltas, int Total) BuildTiming(IReadOnlyList<VideoFrame> frames, int timescale)
     {
@@ -90,12 +170,11 @@ public static class H264Mp4Muxer
     }
 
     private static byte[] BuildMoov(
-        byte[] sps, byte[] pps, int[] sizes, int[] deltas, IReadOnlyList<VideoFrame> frames,
+        byte[] sampleEntry, int[] sizes, int[] deltas, IReadOnlyList<VideoFrame> frames,
         int totalDuration, int timescale, ushort width, ushort height, uint firstSampleOffset)
     {
         var n = sizes.Length;
 
-        // 每个样本自成一个 chunk：stco[i] = 起始偏移
         var offsets = new uint[n];
         var acc = firstSampleOffset;
         for (var i = 0; i < n; i++)
@@ -104,68 +183,64 @@ public static class H264Mp4Muxer
             acc += (uint)sizes[i];
         }
 
-        var avcC = BuildAvcC(sps, pps);
-        var avc1 = BuildAvc1(avcC, width, height);
-        var stsd = Full("stsd", 0, 0, U32(1), avc1);
+        var stsd = Full("stsd", 0, 0, U32(1), sampleEntry);
 
-        // stts：逐样本一个条目（简单且合法）
-        using (var sttsBuf = new MemoryStream())
+        using var sttsBuf = new MemoryStream();
+        WriteU32(sttsBuf, (uint)n);
+        for (var i = 0; i < n; i++)
         {
-            WriteU32(sttsBuf, (uint)n);
-            for (var i = 0; i < n; i++)
-            {
-                WriteU32(sttsBuf, 1);
-                WriteU32(sttsBuf, (uint)deltas[i]);
-            }
-            var stts = Full("stts", 0, 0, sttsBuf.ToArray());
-
-            byte[]? stss = null;
-            var keys = new List<uint>();
-            for (var i = 0; i < n; i++)
-                if (frames[i].IsKeyFrame)
-                    keys.Add((uint)(i + 1));
-            if (keys.Count > 0 && keys.Count < n)
-            {
-                using var ss = new MemoryStream();
-                WriteU32(ss, (uint)keys.Count);
-                foreach (var k in keys) WriteU32(ss, k);
-                stss = Full("stss", 0, 0, ss.ToArray());
-            }
-
-            var stsc = Full("stsc", 0, 0, U32(1), U32(1), U32(1), U32(1));
-
-            byte[] stsz;
-            using (var sz = new MemoryStream())
-            {
-                WriteU32(sz, 0);
-                WriteU32(sz, (uint)n);
-                foreach (var s in sizes) WriteU32(sz, (uint)s);
-                stsz = Full("stsz", 0, 0, sz.ToArray());
-            }
-
-            byte[] stco;
-            using (var co = new MemoryStream())
-            {
-                WriteU32(co, (uint)n);
-                foreach (var o in offsets) WriteU32(co, o);
-                stco = Full("stco", 0, 0, co.ToArray());
-            }
-
-            var stbl = stss is null
-                ? Box("stbl", stsd, stts, stsc, stsz, stco)
-                : Box("stbl", stsd, stts, stss, stsc, stsz, stco);
-
-            var minf = Box("minf", BuildVmhd(), BuildDinf(), stbl);
-            var mdia = Box("mdia", BuildMdhd(timescale, totalDuration), BuildHdlr(), minf);
-            var trak = Box("trak", BuildTkhd(totalDuration, width, height), mdia);
-            return Box("moov", BuildMvhd(timescale, totalDuration), trak);
+            WriteU32(sttsBuf, 1);
+            WriteU32(sttsBuf, (uint)deltas[i]);
         }
+        var stts = Full("stts", 0, 0, sttsBuf.ToArray());
+
+        byte[]? stss = null;
+        var keys = new List<uint>();
+        for (var i = 0; i < n; i++)
+            if (frames[i].IsKeyFrame)
+                keys.Add((uint)(i + 1));
+        if (keys.Count > 0 && keys.Count < n)
+        {
+            using var ss = new MemoryStream();
+            WriteU32(ss, (uint)keys.Count);
+            foreach (var k in keys) WriteU32(ss, k);
+            stss = Full("stss", 0, 0, ss.ToArray());
+        }
+
+        var stsc = Full("stsc", 0, 0, U32(1), U32(1), U32(1), U32(1));
+
+        byte[] stsz;
+        using (var sz = new MemoryStream())
+        {
+            WriteU32(sz, 0);
+            WriteU32(sz, (uint)n);
+            foreach (var s in sizes) WriteU32(sz, (uint)s);
+            stsz = Full("stsz", 0, 0, sz.ToArray());
+        }
+
+        byte[] stco;
+        using (var co = new MemoryStream())
+        {
+            WriteU32(co, (uint)n);
+            foreach (var o in offsets) WriteU32(co, o);
+            stco = Full("stco", 0, 0, co.ToArray());
+        }
+
+        var stbl = stss is null
+            ? Box("stbl", stsd, stts, stsc, stsz, stco)
+            : Box("stbl", stsd, stts, stss, stsc, stsz, stco);
+
+        var minf = Box("minf", BuildVmhd(), BuildDinf(), stbl);
+        var mdia = Box("mdia", BuildMdhd(timescale, totalDuration), BuildHdlr(), minf);
+        var trak = Box("trak", BuildTkhd(totalDuration, width, height), mdia);
+        return Box("moov", BuildMvhd(timescale, totalDuration), trak);
     }
+
+    // ---- 各 box ----
 
     private static byte[] BuildFtyp()
         => Box("ftyp",
-            Ascii("isom"),
-            U32(0x200),
+            Ascii("isom"), U32(0x200),
             Ascii("isom"), Ascii("iso2"), Ascii("avc1"), Ascii("mp41"));
 
     private static byte[] BuildMvhd(int timescale, int duration)
@@ -174,13 +249,13 @@ public static class H264Mp4Muxer
         WriteU32(p, 0); WriteU32(p, 0);
         WriteU32(p, (uint)timescale);
         WriteU32(p, (uint)duration);
-        WriteU32(p, 0x00010000);   // rate
-        WriteU16(p, 0x0100);       // volume
+        WriteU32(p, 0x00010000);
+        WriteU16(p, 0x0100);
         WriteU16(p, 0);
         WriteU32(p, 0); WriteU32(p, 0);
         WriteMatrix(p);
-        p.Write(new byte[24], 0, 24); // pre_defined[6]
-        WriteU32(p, 2);            // next_track_id
+        p.Write(new byte[24], 0, 24);
+        WriteU32(p, 2);
         return Full("mvhd", 0, 0, p.ToArray());
     }
 
@@ -188,11 +263,11 @@ public static class H264Mp4Muxer
     {
         using var p = new MemoryStream();
         WriteU32(p, 0); WriteU32(p, 0);
-        WriteU32(p, 1);            // track_id
+        WriteU32(p, 1);
         WriteU32(p, 0);
         WriteU32(p, (uint)duration);
         WriteU32(p, 0); WriteU32(p, 0);
-        WriteU16(p, 0); WriteU16(p, 0); WriteU16(p, 0); WriteU16(p, 0); // layer/altgroup/volume/reserved
+        WriteU16(p, 0); WriteU16(p, 0); WriteU16(p, 0); WriteU16(p, 0);
         WriteMatrix(p);
         WriteU32(p, (uint)width << 16);
         WriteU32(p, (uint)height << 16);
@@ -205,7 +280,7 @@ public static class H264Mp4Muxer
         WriteU32(p, 0); WriteU32(p, 0);
         WriteU32(p, (uint)timescale);
         WriteU32(p, (uint)duration);
-        WriteU16(p, 0x55C4); // 'und'
+        WriteU16(p, 0x55C4);
         WriteU16(p, 0);
         return Full("mdhd", 0, 0, p.ToArray());
     }
@@ -234,41 +309,30 @@ public static class H264Mp4Muxer
         return Box("dinf", dref);
     }
 
-    private static byte[] BuildAvcC(byte[] sps, byte[] pps)
-    {
-        using var p = new MemoryStream();
-        p.WriteByte(1);
-        p.WriteByte(sps[1]);
-        p.WriteByte(sps[2]);
-        p.WriteByte(sps[3]);
-        p.WriteByte(0xFF); // lengthSizeMinusOne = 3
-        p.WriteByte(0xE1); // numOfSequenceParameterSets = 1
-        WriteU16(p, (ushort)sps.Length);
-        p.Write(sps, 0, sps.Length);
-        p.WriteByte(1);    // numOfPictureParameterSets = 1
-        WriteU16(p, (ushort)pps.Length);
-        p.Write(pps, 0, pps.Length);
-        return Box("avcC", p.ToArray());
-    }
-
     private static byte[] BuildAvc1(byte[] avcC, ushort width, ushort height)
+        => BuildVisualSampleEntry("avc1", avcC, width, height);
+
+    private static byte[] BuildHvc1(byte[] hvcC, ushort width, ushort height)
+        => BuildVisualSampleEntry("hvc1", hvcC, width, height);
+
+    private static byte[] BuildVisualSampleEntry(string type, byte[] configBox, ushort width, ushort height)
     {
         using var p = new MemoryStream();
-        p.Write(new byte[6], 0, 6);   // reserved
-        WriteU16(p, 1);               // data_reference_index
+        p.Write(new byte[6], 0, 6);
+        WriteU16(p, 1);
         WriteU16(p, 0); WriteU16(p, 0);
         p.Write(new byte[12], 0, 12);
         WriteU16(p, width);
         WriteU16(p, height);
-        WriteU32(p, 0x00480000);      // horizresolution
-        WriteU32(p, 0x00480000);      // vertresolution
+        WriteU32(p, 0x00480000);
+        WriteU32(p, 0x00480000);
         WriteU32(p, 0);
-        WriteU16(p, 1);               // frame_count
-        p.Write(new byte[32], 0, 32); // compressorname
-        WriteU16(p, 0x0018);          // depth
+        WriteU16(p, 1);
+        p.Write(new byte[32], 0, 32);
+        WriteU16(p, 0x0018);
         WriteU16(p, 0xFFFF);
-        p.Write(avcC, 0, avcC.Length);
-        return Box("avc1", p.ToArray());
+        p.Write(configBox, 0, configBox.Length);
+        return Box(type, p.ToArray());
     }
 
     private static void WriteMatrix(Stream s)
@@ -332,4 +396,17 @@ public static class H264Mp4Muxer
     }
 
     private static void WriteFourCc(Stream s, string fourcc) => s.Write(Encoding.ASCII.GetBytes(fourcc));
+}
+
+/// <summary>兼容入口：H.264 → MP4（委托给 <see cref="Mp4Muxer"/>）。</summary>
+public static class H264Mp4Muxer
+{
+    public static void Write(
+        Stream output,
+        byte[] codecConfigAnnexB,
+        IReadOnlyList<VideoFrame> frames,
+        int timescale = 1_000_000,
+        ushort width = 0,
+        ushort height = 0)
+        => Mp4Muxer.Write(output, Mp4Codec.H264, codecConfigAnnexB, frames, timescale, width, height);
 }
