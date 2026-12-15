@@ -16,6 +16,9 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
     private readonly string _localServerPath;
     private Process? _serverProcess;
 
+    /// <summary>最近一次启动的 server 日志路径（stdout/stderr），便于诊断。</summary>
+    public string? LastLogPath { get; private set; }
+
     public ScrcpyServerManager(AdbClient client, string serial, int transportId, string localServerPath)
     {
         _client = client;
@@ -55,15 +58,31 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
         psi.ArgumentList.Add(ScrcpyArgs.BuildLaunchCommand(options));
         _serverProcess = Process.Start(psi) ?? throw new AdbException("无法启动 scrcpy-server 进程。");
 
-        // 持续排空 stdout/stderr，避免长时间录屏时管道写满阻塞设备端进程。
-        _serverProcess.OutputDataReceived += (_, _) => { };
-        _serverProcess.ErrorDataReceived += (_, _) => { };
+        // 持续排空 stdout/stderr，避免长时间录屏时管道写满阻塞设备端进程；同时落盘便于诊断。
+        LastLogPath = Path.Combine(Path.GetTempPath(), "DroidTrace", "scrcpy-server.log");
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(LastLogPath)!);
+            File.WriteAllText(LastLogPath, string.Empty);
+        }
+        catch { LastLogPath = null; }
+
+        var logPath = LastLogPath;
+        _serverProcess.OutputDataReceived += (_, e) => AppendLog(logPath, e.Data);
+        _serverProcess.ErrorDataReceived += (_, e) => AppendLog(logPath, e.Data);
         _serverProcess.BeginOutputReadLine();
         _serverProcess.BeginErrorReadLine();
 
         // TODO(media): 读取 server stdout 完成 device 握手，打开 video/control 本地转发 socket，
         // 交由 MediaFoundation/FFmpeg+D3D11 硬解与 SwapChainPanel 渲染；录制时把 H.264/H.265 流 Remux 为 MP4。
         return Task.CompletedTask;
+    }
+
+    private static void AppendLog(string? path, string? line)
+    {
+        if (path is null || line is null)
+            return;
+        try { File.AppendAllText(path, line + Environment.NewLine); } catch { /* 日志失败忽略 */ }
     }
 
     /// <summary>停止设备端进程并清理临时文件。</summary>

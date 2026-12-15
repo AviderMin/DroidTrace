@@ -4,18 +4,29 @@ using System.Text;
 
 namespace DroidTrace.Core.Scrcpy;
 
-/// <summary>scrcpy 视频流中的一帧（payload 为 H.264/H.265 Annex-B 码流）。</summary>
+/// <summary>scrcpy 视频流握手结果。</summary>
+public sealed record ScrcpyHandshake(string DeviceName, string CodecId, int Width, int Height);
+
+/// <summary>
+/// scrcpy 视频流中的一帧。payload 为 H.264/H.265 Annex-B 码流；
+/// <see cref="IsSession"/> 为 true 时表示会话头（旋转/尺寸变化），此时无 payload，仅更新宽高。
+/// </summary>
 public sealed record ScrcpyVideoPacket(
     long PtsMicros,
     bool IsConfig,
     bool IsKeyFrame,
     int Size,
-    byte[] Payload);
+    byte[] Payload,
+    bool IsSession = false,
+    int Width = 0,
+    int Height = 0);
 
 /// <summary>
-/// scrcpy 5.x 视频 socket 协议解析：连接建立后先收 64 字节设备名，
-/// 随后为连续的报文：12 字节帧头（8 字节 PTS+标志，大端；4 字节负载长度，大端）+ 负载。
-/// PTS 高位携带标志：bit63=codec config，bit62=key frame。
+/// scrcpy 5.x 视频 socket 协议解析：
+/// forward 模式首 socket 先收到 1 字节 dummy(0x00)；随后 64 字节设备名、
+/// 4 字节 codec id（如 "h264"）、12 字节 session 头（flags+width+height）。
+/// 之后为报文：12 字节头（8 字节 pts+flags 大端；4 字节长度大端）+ 负载。
+/// 标志位：bit63=session，bit62=config，bit61=key frame。
 /// </summary>
 public static class ScrcpyVideoProtocol
 {
@@ -23,17 +34,38 @@ public static class ScrcpyVideoProtocol
     public const int PacketHeaderSize = 12;
     public const int MaxPacketBytes = 16 * 1024 * 1024;
 
-    private const ulong ConfigFlag = 1UL << 63;
-    private const ulong KeyFrameFlag = 1UL << 62;
-    private const ulong PtsMask = 0x3FFFFFFFFFFFFFFFUL;
+    private const ulong SessionFlag = 1UL << 63;
+    private const ulong ConfigFlag = 1UL << 62;
+    private const ulong KeyFrameFlag = 1UL << 61;
+    private const ulong PtsMask = 0x1FFFFFFFFFFFFFFFUL;
 
-    /// <summary>解析 12 字节帧头。长度越界抛 <see cref="InvalidDataException"/>。</summary>
+    public static bool IsSessionHeader(ReadOnlySpan<byte> header)
+        => header.Length >= PacketHeaderSize
+           && (BinaryPrimitives.ReadUInt64BigEndian(header[..8]) & SessionFlag) != 0;
+
+    /// <summary>解析 12 字节 session 头（flags 的 bit31=1，width、height 各 u32）。</summary>
+    public static (int Width, int Height) ParseSessionHeader(ReadOnlySpan<byte> header)
+    {
+        if (header.Length < PacketHeaderSize)
+            throw new ArgumentException("session 头不足 12 字节。", nameof(header));
+        var flags = BinaryPrimitives.ReadUInt32BigEndian(header[..4]);
+        if ((flags & 0x8000_0000u) == 0)
+            throw new InvalidDataException("不是 scrcpy session 头。");
+        var width = (int)BinaryPrimitives.ReadUInt32BigEndian(header[4..8]);
+        var height = (int)BinaryPrimitives.ReadUInt32BigEndian(header[8..12]);
+        return (width, height);
+    }
+
+    /// <summary>解析 12 字节帧头（非 session）。长度越界抛 <see cref="InvalidDataException"/>。</summary>
     public static (long PtsMicros, bool IsConfig, bool IsKeyFrame, int Size) ParseHeader(ReadOnlySpan<byte> header)
     {
         if (header.Length < PacketHeaderSize)
             throw new ArgumentException("帧头不足 12 字节。", nameof(header));
 
         var ptsFlags = BinaryPrimitives.ReadUInt64BigEndian(header[..8]);
+        if ((ptsFlags & SessionFlag) != 0)
+            throw new InvalidDataException("session 头不能按帧头解析。");
+
         var size = BinaryPrimitives.ReadUInt32BigEndian(header[8..12]);
         if (size > MaxPacketBytes)
             throw new InvalidDataException($"视频帧长度异常：{size} 字节（上限 {MaxPacketBytes}）。");
@@ -44,18 +76,42 @@ public static class ScrcpyVideoProtocol
         return (pts, isConfig, isKey, (int)size);
     }
 
-    /// <summary>读取连接开头的 64 字节设备名（去除尾部 \0）。</summary>
-    public static async Task<string> ReadDeviceNameAsync(Stream source, CancellationToken ct = default)
+    /// <summary>
+    /// 读取握手：可选 1 字节 dummy（forward 模式）、64 字节设备名、4 字节 codec id、12 字节 session 头。
+    /// </summary>
+    public static async Task<ScrcpyHandshake> ReadHandshakeAsync(
+        Stream source, bool forwardDummyByte = true, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(source);
-        var buf = new byte[DeviceNameSize];
-        var read = await ReadFullAsync(source, buf, ct).ConfigureAwait(false);
-        if (read < DeviceNameSize)
-            throw new InvalidDataException($"设备名读取不完整：{read}/{DeviceNameSize} 字节。");
-        return Encoding.UTF8.GetString(buf).TrimEnd('\0');
+
+        if (forwardDummyByte)
+        {
+            var dummy = new byte[1];
+            if (await ReadFullAsync(source, dummy, ct).ConfigureAwait(false) < 1)
+                throw new InvalidDataException("未收到 scrcpy dummy 字节（server 可能未就绪）。");
+        }
+
+        var nameBuf = new byte[DeviceNameSize];
+        if (await ReadFullAsync(source, nameBuf, ct).ConfigureAwait(false) < DeviceNameSize)
+            throw new InvalidDataException("设备名读取不完整。");
+        var name = Encoding.UTF8.GetString(nameBuf).TrimEnd('\0');
+
+        var codecBuf = new byte[4];
+        if (await ReadFullAsync(source, codecBuf, ct).ConfigureAwait(false) < 4)
+            throw new InvalidDataException("codec id 读取不完整。");
+        var codec = Encoding.ASCII.GetString(codecBuf);
+
+        var session = new byte[PacketHeaderSize];
+        if (await ReadFullAsync(source, session, ct).ConfigureAwait(false) < PacketHeaderSize)
+            throw new InvalidDataException("session 头读取不完整。");
+        if (!IsSessionHeader(session))
+            throw new InvalidDataException("握手缺少 scrcpy session 头。");
+        var (width, height) = ParseSessionHeader(session);
+
+        return new ScrcpyHandshake(name, codec, width, height);
     }
 
-    /// <summary>持续读取视频帧，直到对流干净结束（返回 0 字节）或取消。</summary>
+    /// <summary>持续读取视频帧/会话头，直到干净结束或取消。</summary>
     public static async IAsyncEnumerable<ScrcpyVideoPacket> ReadPacketsAsync(
         Stream source,
         [EnumeratorCancellation] CancellationToken ct = default)
@@ -67,9 +123,16 @@ public static class ScrcpyVideoProtocol
         {
             var h = await ReadFullAsync(source, header, ct).ConfigureAwait(false);
             if (h == 0)
-                yield break; // 干净结束
+                yield break;
             if (h < PacketHeaderSize)
                 throw new InvalidDataException($"视频帧头被截断：{h}/{PacketHeaderSize} 字节。");
+
+            if (IsSessionHeader(header))
+            {
+                var (width, height) = ParseSessionHeader(header);
+                yield return new ScrcpyVideoPacket(0, false, false, 0, Array.Empty<byte>(), true, width, height);
+                continue;
+            }
 
             var (pts, isConfig, isKey, size) = ParseHeader(header);
             var payload = new byte[size];
@@ -98,7 +161,6 @@ public static class ScrcpyVideoProtocol
 /// <summary>Annex-B（起始码 00 00 01 / 00 00 00 01）与 AVCC（4 字节长度前缀）互转工具。</summary>
 public static class AnnexB
 {
-    /// <summary>按起始码切分为 NAL 单元（返回不含起始码的负载）。</summary>
     public static IReadOnlyList<byte[]> SplitNalUnits(byte[] data)
     {
         var nals = new List<byte[]>();
@@ -123,7 +185,6 @@ public static class AnnexB
         return nals;
     }
 
-    /// <summary>把一组 NAL 单元拼成 AVCC 样本（每单元前加 4 字节大端长度）。</summary>
     public static byte[] ToAvccSample(IReadOnlyList<byte[]> nalUnits)
     {
         ArgumentNullException.ThrowIfNull(nalUnits);
@@ -149,7 +210,7 @@ public static class AnnexB
         {
             if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1)
             {
-                if (i > from && data[i - 1] == 0)
+                if (i > 0 && data[i - 1] == 0)
                 {
                     codeLen = 4;
                     return i - 1;

@@ -52,6 +52,14 @@ public sealed class AdbDeviceConnection : IAsyncDisposable
         return Encoding.UTF8.GetString(ms.ToArray());
     }
 
+    /// <summary>打开任意设备服务并返回原始字节流（如 <c>localabstract:scrcpy</c>）。</summary>
+    public async Task<Stream> OpenServiceAsync(string service, CancellationToken ct = default)
+    {
+        await AdbIo.SendRequestAsync(_stream, service, ct).ConfigureAwait(false);
+        await AdbIo.ReadStatusAsync(_stream, ct).ConfigureAwait(false);
+        return new AdbOwnedStream(_stream, _client);
+    }
+
     /// <summary>在当前 transport 上开启 sync 子协议会话，返回 AdbSyncClient（拥有本连接）。</summary>
     public async Task<AdbSyncClient> StartSyncAsync(CancellationToken ct = default)
     {

@@ -76,9 +76,16 @@ public sealed class StreamingMp4RecorderTests
     [TestMethod]
     public async Task Recorder_EndToEnd_ThroughVideoPump()
     {
-        // 构造一段 scrcpy 视频流：设备名 + config 帧 + 两个视频帧
+        // 构造一段 scrcpy 5.x 视频流：dummy + 设备名 + codec id + session 头 + config/帧
         using var src = new MemoryStream();
+        src.WriteByte(0);
         src.Write(new byte[ScrcpyVideoProtocol.DeviceNameSize]);
+        src.Write("h264"u8);
+        Span<byte> session = stackalloc byte[ScrcpyVideoProtocol.PacketHeaderSize];
+        session[0] = 0x80;
+        BinaryPrimitives.WriteUInt32BigEndian(session[4..8], 720);
+        BinaryPrimitives.WriteUInt32BigEndian(session[8..], 1280);
+        src.Write(session);
         WritePacket(src, 0, config: true, key: false, Config);
         WritePacket(src, 0, config: false, key: true, Frame1.AnnexBPayload);
         WritePacket(src, 33333, config: false, key: false, Frame2.AnnexBPayload);
@@ -108,8 +115,8 @@ public sealed class StreamingMp4RecorderTests
     private static void WritePacket(Stream s, long pts, bool config, bool key, byte[] payload)
     {
         ulong v = (ulong)pts;
-        if (config) v |= 1UL << 63;
-        if (key) v |= 1UL << 62;
+        if (config) v |= 1UL << 62;
+        if (key) v |= 1UL << 61;
         Span<byte> header = stackalloc byte[ScrcpyVideoProtocol.PacketHeaderSize];
         BinaryPrimitives.WriteUInt64BigEndian(header[..8], v);
         BinaryPrimitives.WriteUInt32BigEndian(header[8..], (uint)payload.Length);

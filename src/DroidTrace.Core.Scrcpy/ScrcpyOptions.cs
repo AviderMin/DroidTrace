@@ -43,7 +43,7 @@ public static class ScrcpyArgs
         {
             "log_level=info",
             $"max_size={options.MaxSize}",
-            $"video_bitrate={options.VideoBitRate}",
+            $"video_bit_rate={options.VideoBitRate}",
             $"max_fps={options.MaxFps}",
             $"video_codec={options.VideoCodec}",
             $"audio={(options.Audio ? "true" : "false")}",

@@ -8,6 +8,9 @@ namespace DroidTrace.Core.Scrcpy;
 /// </summary>
 public interface IVideoFrameSink : IAsyncDisposable
 {
+    /// <summary>收到会话头（旋转/尺寸变化）；默认忽略，渲染端可重配解码器。</summary>
+    void OnSession(int width, int height) { }
+
     /// <summary>收到编解码配置（H.264 SPS/PPS 或 H.265 VPS/SPS/PPS 的 Annex-B 码流）。</summary>
     void OnCodecConfig(byte[] annexBConfig);
 
@@ -36,12 +39,15 @@ public static class ScrcpyVideoPump
         ArgumentNullException.ThrowIfNull(videoSocket);
         ArgumentNullException.ThrowIfNull(sink);
 
-        // 连接建立后先收设备名（64B），丢弃。
-        _ = await ScrcpyVideoProtocol.ReadDeviceNameAsync(videoSocket, ct).ConfigureAwait(false);
+        // 连接建立后先完成 scrcpy 5.x 握手（dummy 字节、设备名、codec id、session 头）。
+        var handshake = await ScrcpyVideoProtocol.ReadHandshakeAsync(videoSocket, forwardDummyByte: true, ct).ConfigureAwait(false);
+        sink.OnSession(handshake.Width, handshake.Height);
 
         await foreach (var pkt in ScrcpyVideoProtocol.ReadPacketsAsync(videoSocket, ct).ConfigureAwait(false))
         {
-            if (pkt.IsConfig)
+            if (pkt.IsSession)
+                sink.OnSession(pkt.Width, pkt.Height);
+            else if (pkt.IsConfig)
                 sink.OnCodecConfig(pkt.Payload);
             else
                 sink.OnFrame(new VideoFrame(pkt.PtsMicros, pkt.IsKeyFrame, pkt.Payload));

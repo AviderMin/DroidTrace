@@ -166,6 +166,21 @@ public sealed class AdbClient
     }
 
     /// <summary>在指定 transport 上开启 sync 会话。</summary>
+    public async Task<Stream> OpenServiceAsync(int transportId, string service, CancellationToken ct = default)
+    {
+        var conn = await OpenTransportAsync(transportId, ct).ConfigureAwait(false);
+        try
+        {
+            return await conn.OpenServiceAsync(service, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await conn.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>在指定 transport 上开启 sync 会话。</summary>
     public async Task<AdbSyncClient> OpenSyncAsync(int transportId, CancellationToken ct = default)
     {
         var conn = await OpenTransportAsync(transportId, ct).ConfigureAwait(false);
