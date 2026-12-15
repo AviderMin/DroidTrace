@@ -102,4 +102,30 @@ public sealed class ScrcpyControlProtocolTests
         Assert.AreEqual(60, nodes[1].CenterX);
         Assert.AreEqual(160, nodes[1].CenterY);
     }
+
+    [TestMethod]
+    public void AgentCommandPolicy_AllowsSafeCommandsAndBlocksDestructiveOrRootCommands()
+    {
+        Assert.IsTrue(AgentCommandPolicy.EvaluateShellCommand("getprop ro.product.model").Allowed);
+        Assert.IsTrue(AgentCommandPolicy.EvaluateShellCommand("dumpsys window | grep mCurrentFocus").Allowed);
+        Assert.IsTrue(AgentCommandPolicy.EvaluateShellCommand("rm -f /data/local/tmp/dt_uidump.xml").Allowed);
+
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("rm -rf /").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("rm -rf /data/data").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("dd if=/dev/zero of=/dev/block/sda").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("reboot bootloader").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("pm uninstall --user 0 com.android.systemui").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("su -c id").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("echo hi; su -c 'rm -rf /'").Allowed);
+        Assert.IsFalse(AgentCommandPolicy.EvaluateShellCommand("   ").Allowed);
+
+        Assert.IsTrue(AgentCommandPolicy.IsValidPackageName("com.android.settings"));
+        Assert.IsFalse(AgentCommandPolicy.IsValidPackageName("com.foo; rm -rf /"));
+        Assert.IsTrue(AgentCommandPolicy.IsValidComponentName("com.android.settings/.Settings"));
+        Assert.IsFalse(AgentCommandPolicy.IsValidComponentName("com.android.settings/.Settings && id"));
+
+        var big = new string('A', 2000);
+        var sanitized = AgentCommandPolicy.SanitizeOutput(big, maxBytes: 128);
+        StringAssert.Contains(sanitized, "输出已截断");
+    }
 }

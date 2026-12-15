@@ -154,6 +154,12 @@ public static class ScrcpyControlProtocol
     /// <summary>编码 <c>TYPE_ROTATE_DEVICE</c>（1 字节）。</summary>
     public static byte[] EncodeRotateDevice() => [TypeRotateDevice];
 
+    /// <summary>编码 <c>TYPE_EXPAND_NOTIFICATION_PANEL</c>（1 字节）。</summary>
+    public static byte[] EncodeExpandNotificationPanel() => [TypeExpandNotificationPanel];
+
+    /// <summary>编码 <c>TYPE_COLLAPSE_PANELS</c>（1 字节）。</summary>
+    public static byte[] EncodeCollapsePanels() => [TypeCollapsePanels];
+
     /// <summary>将 [0, 1] 浮点映射为无符号 16 位定点数（1.0 -> 0xFFFF）。</summary>
     public static ushort FloatToU16FixedPoint(float value)
     {

@@ -37,6 +37,20 @@ public sealed class McpServer
             "列出所有已通过 USB 或无线 ADB 连接的 Android 设备（含 transport_id、型号、Android 版本与自动探测的 ROOT 状态）。",
             ObjSchema(new Dictionary<string, object>())),
         new(
+            "select_device",
+            "选择并绑定 Agent 当前要操控的目标 Android 设备（多机环境下必选；桌面端运行时同步高亮设备卡片并切换左侧实时投屏，若用户已专属锁定其他机子则安全拒绝）。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("目标设备的 transport_id（数字）或序列号。"),
+            }, required: ["device"])),
+        new(
+            "get_agent_status",
+            "查询当前 Agent 接入状态：桌面端是否运行、是否允许 Agent 介入、是否允许 ADB Shell、当前绑定的目标机与锁定状态、在线设备清单及最近操作审计记录。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：指定查询哪台设备的投屏详情。"),
+            })),
+        new(
             "get_device_info",
             "获取指定 Android 设备的完整基本信息（机型、品牌、代号、Android/SDK 版本、Build ID、序列号、链路与 ROOT 状态）。",
             ObjSchema(new Dictionary<string, object>
@@ -78,10 +92,10 @@ public sealed class McpServer
             })),
         new(
             "run_adb_shell",
-            "在指定 Android 设备上执行一条只读或诊断 ADB shell 命令并返回文本输出。",
+            "在目标 Android 设备上执行受安全护栏保护的 ADB shell 命令（内置拦截破坏分区/删除根目录/刷机重启/卸载核心系统包/未授权 su 提权；桌面端运行时实时标注状态并写入审计日志）。",
             ObjSchema(new Dictionary<string, object>
             {
-                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+                ["device"] = StrProp("可选：transport_id 或设备序列号（省略时使用当前绑定目标机）。"),
                 ["command"] = StrProp("要执行的 shell 命令（例如 getprop ro.build.fingerprint 或 dumpsys activity top）。"),
             }, required: ["command"])),
         new(
@@ -93,6 +107,17 @@ public sealed class McpServer
                 ["x"] = IntProp("横坐标像素。"),
                 ["y"] = IntProp("纵坐标像素。"),
                 ["coordWidth"] = IntProp("可选：坐标系参考宽度（默认与 get_screen / 投屏分辨率一致）。"),
+                ["coordHeight"] = IntProp("可选：坐标系参考高度。"),
+            }, required: ["x", "y"])),
+        new(
+            "double_tap",
+            "在手机屏幕上双击指定坐标。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+                ["x"] = IntProp("横坐标像素。"),
+                ["y"] = IntProp("纵坐标像素。"),
+                ["coordWidth"] = IntProp("可选：坐标系参考宽度。"),
                 ["coordHeight"] = IntProp("可选：坐标系参考高度。"),
             }, required: ["x", "y"])),
         new(
@@ -150,6 +175,46 @@ public sealed class McpServer
                 ["device"] = StrProp("可选：transport_id 或设备序列号。"),
                 ["keyCode"] = IntProp("Android KeyEvent 键码。"),
             }, required: ["keyCode"])),
+        new(
+            "device_action",
+            "执行常用系统级操作：home（主页）、back（返回/亮屏）、recents（最近任务）、wake（亮屏）、sleep（息屏）、rotate（旋转屏幕）、expand_notifications（展开通知栏）、collapse_panels（收起面板）。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+                ["action"] = StrProp("系统动作名：home | back | recents | wake | sleep | rotate | expand_notifications | collapse_panels。"),
+            }, required: ["action"])),
+        new(
+            "launch_app",
+            "按 Android 包名（如 com.android.settings）或完整组件名（pkg/activity）直接启动目标应用。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+                ["package"] = StrProp("应用包名或 package/activity 组件名。"),
+            }, required: ["package"])),
+        new(
+            "stop_app",
+            "强制停止指定包名的 Android 应用（am force-stop）。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+                ["package"] = StrProp("要强停的应用包名。"),
+            }, required: ["package"])),
+        new(
+            "list_packages",
+            "列出设备已安装的应用包名（默认仅列出第三方应用，可按关键词筛选）。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+                ["filter"] = StrProp("可选：包名关键词过滤（不区分大小写）。"),
+                ["thirdPartyOnly"] = BoolProp("是否仅列出第三方应用（默认 true）。", true),
+            })),
+        new(
+            "get_current_app",
+            "查询目标设备当前前台应用包名、Activity 以及屏幕分辨率信息。",
+            ObjSchema(new Dictionary<string, object>
+            {
+                ["device"] = StrProp("可选：transport_id 或设备序列号。"),
+            })),
         new(
             "get_ui_tree",
             "读取当前手机界面的结构化 UI 控件树（含文本、描述、resource-id、可点击状态与精确中心点坐标 centerX/centerY），供 Agent 精准定位目标元素。",
@@ -297,7 +362,7 @@ public sealed class McpServer
                     protocolVersion = ProtocolVersion,
                     capabilities = new { tools = new { listChanged = false } },
                     serverInfo = new { name = "droidtrace", version = "1.0.0" },
-                    instructions = "DroidTrace MCP 服务器：可列出 Android 设备、自动探测 ROOT(su)、截屏、执行 shell 与采集完整诊断 ZIP。",
+                    instructions = "DroidTrace MCP 服务器：支持多机目标选择（list_devices -> select_device -> get_agent_status）、完整 Phone-Use（get_screen / get_ui_tree / get_current_app / tap / double_tap / long_press / swipe / scroll / input_text / device_action / launch_app / stop_app / list_packages）、安全受控 ADB Shell 与系统级诊断抓包。",
                 }),
                 "ping" => SerializeResult(idElem, new { }),
                 "resources/list" => SerializeResult(idElem, new { resources = Array.Empty<object>() }),
@@ -359,6 +424,8 @@ public sealed class McpServer
             object result = name switch
             {
                 "list_devices" => await _engine.ListDevicesAsync(ct).ConfigureAwait(false),
+                "select_device" => await _engine.SelectDeviceAsync(RequireStr(args, "device"), ct).ConfigureAwait(false),
+                "get_agent_status" => await _engine.GetAgentStatusAsync(GetStr(args, "device"), ct).ConfigureAwait(false),
                 "get_device_info" => await _engine.GetDeviceInfoAsync(GetStr(args, "device"), ct).ConfigureAwait(false),
                 "probe_device" => await _engine.ProbeDeviceAsync(GetStr(args, "device"), ct).ConfigureAwait(false),
                 "take_screenshot" => await _engine.TakeScreenshotAsync(
@@ -377,6 +444,13 @@ public sealed class McpServer
                     RequireStr(args, "command"),
                     ct).ConfigureAwait(false),
                 "tap" => await _engine.TapAsync(
+                    GetStr(args, "device"),
+                    RequireInt(args, "x"),
+                    RequireInt(args, "y"),
+                    GetNullableInt(args, "coordWidth"),
+                    GetNullableInt(args, "coordHeight"),
+                    ct).ConfigureAwait(false),
+                "double_tap" => await _engine.DoubleTapAsync(
                     GetStr(args, "device"),
                     RequireInt(args, "x"),
                     RequireInt(args, "y"),
@@ -417,6 +491,26 @@ public sealed class McpServer
                 "key_event" => await _engine.KeyEventAsync(
                     GetStr(args, "device"),
                     RequireInt(args, "keyCode"),
+                    ct).ConfigureAwait(false),
+                "device_action" => await _engine.DeviceActionAsync(
+                    GetStr(args, "device"),
+                    RequireStr(args, "action"),
+                    ct).ConfigureAwait(false),
+                "launch_app" => await _engine.LaunchAppAsync(
+                    GetStr(args, "device"),
+                    RequireStr(args, "package"),
+                    ct).ConfigureAwait(false),
+                "stop_app" => await _engine.StopAppAsync(
+                    GetStr(args, "device"),
+                    RequireStr(args, "package"),
+                    ct).ConfigureAwait(false),
+                "list_packages" => await _engine.ListPackagesAsync(
+                    GetStr(args, "device"),
+                    GetStr(args, "filter"),
+                    GetBool(args, "thirdPartyOnly", true),
+                    ct).ConfigureAwait(false),
+                "get_current_app" => await _engine.GetCurrentAppAsync(
+                    GetStr(args, "device"),
                     ct).ConfigureAwait(false),
                 "get_ui_tree" => await _engine.GetUiTreeAsync(
                     GetStr(args, "device"),

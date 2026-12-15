@@ -34,8 +34,17 @@ public sealed class CliAndMcpTests
         public Task<CliShellDto> RunShellAsync(string? deviceSelector, string command, CancellationToken ct = default)
             => Task.FromResult(new CliShellDto(7, "SN123", command, "ok"));
 
+        public Task<CliSelectDeviceDto> SelectDeviceAsync(string deviceSelector, CancellationToken ct = default)
+            => Task.FromResult(new CliSelectDeviceDto(7, "SN123", "Pixel 9", false, $"已选择 {deviceSelector}"));
+
+        public Task<CliAgentStatusDto> GetAgentStatusAsync(string? deviceSelector, CancellationToken ct = default)
+            => Task.FromResult(new CliAgentStatusDto(true, true, true, "Ready", 7, "Pixel 9", false, null, null, null, Array.Empty<object>()));
+
         public Task<CliPhoneUseDto> TapAsync(string? deviceSelector, int x, int y, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default)
             => Task.FromResult(new CliPhoneUseDto(7, "SN123", "tap", $"{x},{y}", "scrcpy-control"));
+
+        public Task<CliPhoneUseDto> DoubleTapAsync(string? deviceSelector, int x, int y, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default)
+            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "double_tap", $"{x},{y}", "scrcpy-control"));
 
         public Task<CliPhoneUseDto> LongPressAsync(string? deviceSelector, int x, int y, int durationMs = 650, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default)
             => Task.FromResult(new CliPhoneUseDto(7, "SN123", "long_press", $"{x},{y} {durationMs}ms", "scrcpy-control"));
@@ -51,6 +60,21 @@ public sealed class CliAndMcpTests
 
         public Task<CliPhoneUseDto> InputTextAsync(string? deviceSelector, string text, CancellationToken ct = default)
             => Task.FromResult(new CliPhoneUseDto(7, "SN123", "input_text", text, "scrcpy-control"));
+
+        public Task<CliPhoneUseDto> DeviceActionAsync(string? deviceSelector, string subAction, CancellationToken ct = default)
+            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "device_action", subAction, "scrcpy-control"));
+
+        public Task<CliPhoneUseDto> LaunchAppAsync(string? deviceSelector, string packageOrComponent, CancellationToken ct = default)
+            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "launch_app", packageOrComponent, "adb-am"));
+
+        public Task<CliPhoneUseDto> StopAppAsync(string? deviceSelector, string packageName, CancellationToken ct = default)
+            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "stop_app", packageName, "adb-am"));
+
+        public Task<CliPhoneUseDto> ListPackagesAsync(string? deviceSelector, string? filter = null, bool thirdPartyOnly = true, CancellationToken ct = default)
+            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "list_packages", null, "adb-pm", new[] { "com.android.settings" }));
+
+        public Task<CliPhoneUseDto> GetCurrentAppAsync(string? deviceSelector, CancellationToken ct = default)
+            => Task.FromResult(new CliPhoneUseDto(7, "SN123", "get_current_app", null, "adb-dumpsys", new { package = "com.android.settings", activity = ".Settings" }));
 
         public Task<CliUiTreeDto> GetUiTreeAsync(string? deviceSelector, CancellationToken ct = default)
             => Task.FromResult(new CliUiTreeDto(7, "SN123", 1080, 2400, 1,
@@ -126,6 +150,10 @@ public sealed class CliAndMcpTests
 
         Assert.IsInstanceOfType<CliCommand.UiTree>(CliParser.Parse(["ui-tree", "--json"]));
         Assert.IsInstanceOfType<CliCommand.MirrorStatus>(CliParser.Parse(["mirror-status"]));
+        Assert.AreEqual("3", ((CliCommand.SelectDevice)CliParser.Parse(["select-device", "3"])).Device);
+        Assert.IsInstanceOfType<CliCommand.AgentStatus>(CliParser.Parse(["agent-status", "--json"]));
+        Assert.AreEqual("home", ((CliCommand.DeviceAction)CliParser.Parse(["action", "home"])).SubAction);
+        Assert.AreEqual("com.android.settings", ((CliCommand.LaunchApp)CliParser.Parse(["launch", "com.android.settings"])).Package);
 
         Assert.ThrowsExactly<ArgumentException>(() => CliParser.Parse(["unknowncmd"]));
     }
@@ -160,7 +188,7 @@ public sealed class CliAndMcpTests
 
         using var listDoc = JsonDocument.Parse(lines[2]);
         var tools = listDoc.RootElement.GetProperty("result").GetProperty("tools");
-        Assert.AreEqual(21, tools.GetArrayLength());
+        Assert.AreEqual(29, tools.GetArrayLength());
 
         using var callDoc = JsonDocument.Parse(lines[3]);
         Assert.IsFalse(callDoc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
@@ -272,5 +300,17 @@ public sealed class CliAndMcpTests
         StringAssert.Contains(statusResp!, "HW-MFT#0");
         StringAssert.Contains(lpResp!, "800ms");
         StringAssert.Contains(scrollResp!, "scroll");
+
+        var selResp = await server.ProcessLineAsync("""{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"select_device","arguments":{"device":"7"}}}""");
+        var agResp = await server.ProcessLineAsync("""{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"get_agent_status","arguments":{}}}""");
+        var actResp = await server.ProcessLineAsync("""{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"device_action","arguments":{"action":"home"}}}""");
+        var launchResp = await server.ProcessLineAsync("""{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"launch_app","arguments":{"package":"com.android.settings"}}}""");
+        var curResp = await server.ProcessLineAsync("""{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"get_current_app","arguments":{}}}""");
+
+        StringAssert.Contains(selResp!, "Pixel 9");
+        StringAssert.Contains(agResp!, "allowAgentShell");
+        StringAssert.Contains(actResp!, "home");
+        StringAssert.Contains(launchResp!, "com.android.settings");
+        StringAssert.Contains(curResp!, ".Settings");
     }
 }

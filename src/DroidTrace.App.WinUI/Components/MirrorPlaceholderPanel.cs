@@ -14,6 +14,7 @@ public static class MirrorPlaceholderPanel
         string? lastShot,
         string? screenshotError,
         LiveMirrorVm mirror,
+        AgentStateVm agent,
         ScrcpyMirrorController? activeController,
         bool collapsed,
         Action toggleCollapse,
@@ -38,22 +39,40 @@ public static class MirrorPlaceholderPanel
                 .Width(56);
         }
 
-        var agentBtnBg = mirror.AgentControlEnabled ? Theme.SystemAttentionBackground : Theme.SystemNeutralBackground;
-        var agentBtnFg = mirror.AgentControlEnabled ? Theme.SystemAttention : Theme.SecondaryText;
+        var isControllingThis = agent.ControlEnabled
+            && agent.State == AgentControlState.Executing
+            && agent.TargetTransportId == mirror.TransportId;
+        var isTargetOther = agent.TargetTransportId is not null
+            && mirror.TransportId is not null
+            && agent.TargetTransportId != mirror.TransportId;
+
+        var (agentBtnGlyph, agentBtnText, agentBtnBg, agentBtnFg) = !agent.ControlEnabled
+            ? ("\uE72E", "Agent 暂停", Theme.SystemNeutralBackground, Theme.SecondaryText)
+            : isControllingThis
+                ? ("\uE99A", "Agent 控制中", Theme.Accent, Theme.Ref("TextOnAccentFillColorPrimaryBrush"))
+                : isTargetOther && agent.State == AgentControlState.Executing
+                    ? ("\uE99A", "控制他机中", Theme.SystemCautionBackground, Theme.SystemCaution)
+                    : ("\uE99A", "Agent 就绪", Theme.SystemAttentionBackground, Theme.SystemAttention);
+
+        var targetDesc = string.IsNullOrWhiteSpace(agent.TargetModel)
+            ? "未连接设备"
+            : $"{agent.TargetModel} (tid={agent.TargetTransportId})" + (agent.TargetLocked ? " · 专属锁定" : " · 跟随选中");
+        var agentTip = agent.ControlEnabled
+            ? $"AI Agent 控制目标：{targetDesc}\nADB Shell：{(agent.ShellEnabled ? "允许（受安全护栏保护）" : "已禁用")}\n点击暂停 Agent 介入"
+            : $"已暂停 AI Agent 介入（当前目标：{targetDesc}）\n点击恢复允许 Agent 介入";
+
         var agentToggle = Button(
             HStack(4,
-                UiKit.Glyph(mirror.AgentControlEnabled ? "\uE99A" : "\uE72E", 12).Foreground(agentBtnFg).VAlign(VerticalAlignment.Center),
-                Caption(mirror.AgentControlEnabled ? "Agent" : "已锁定").SemiBold().Foreground(agentBtnFg).VAlign(VerticalAlignment.Center)),
-            () => onToggleAgentControl(!mirror.AgentControlEnabled))
+                UiKit.Glyph(agentBtnGlyph, 12).Foreground(agentBtnFg).VAlign(VerticalAlignment.Center),
+                Caption(agentBtnText).SemiBold().Foreground(agentBtnFg).VAlign(VerticalAlignment.Center)),
+            () => onToggleAgentControl(!agent.ControlEnabled))
             .Padding(8, 4, 8, 4)
             .Resources(r => r
                 .Set("ButtonBackground", agentBtnBg)
                 .Set("ButtonBackgroundPointerOver", agentBtnBg)
-                .Set("ButtonBorderBrush", Theme.SurfaceStroke))
-            .AutomationName(mirror.AgentControlEnabled ? "允许 AI Agent 介入操作（点击暂停）" : "已暂停 AI Agent 介入（点击允许）")
-            .ToolTip(mirror.AgentControlEnabled
-                ? "AI Agent 可通过 MCP / CLI 实时介入操控手机并显示轨迹（点击暂停）"
-                : "已暂停 AI Agent 介入操控（点击重新允许）");
+                .Set("ButtonBorderBrush", isControllingThis ? Theme.Accent : Theme.SurfaceStroke))
+            .AutomationName(agent.ControlEnabled ? "允许 AI Agent 介入操作（点击暂停）" : "已暂停 AI Agent 介入（点击允许）")
+            .ToolTip(agentTip);
 
         var header = Grid(
             columns: [GridSize.Star(), GridSize.Auto, GridSize.Auto, GridSize.Auto, GridSize.Auto],
@@ -99,9 +118,13 @@ public static class MirrorPlaceholderPanel
         {
             var hintText = mirror.InputPermissionMissing
                 ? "请在手机「开发者选项」开启「USB 调试（安全设置）」以启用触控"
-                : mirror.IsStreaming
-                    ? $"{mirror.Width}×{mirror.Height} · 左键触控/拖拽 · 右键返回 · 滚轮/键盘直输"
-                    : "正在启动 scrcpy 5.1 并初始化 D3D11 硬解…";
+                : isControllingThis && !string.IsNullOrWhiteSpace(agent.ActiveActionSummary)
+                    ? $"Agent 正在操作：{agent.ActiveActionSummary}"
+                    : isTargetOther && !string.IsNullOrWhiteSpace(agent.TargetModel)
+                        ? $"Agent 当前目标：{agent.TargetModel} · {mirror.Width}×{mirror.Height}"
+                        : mirror.IsStreaming
+                            ? $"{mirror.Width}×{mirror.Height} · 左键触控/拖拽 · 右键返回 · 滚轮/键盘直输"
+                            : "正在启动 scrcpy 5.1 并初始化实时投屏…";
 
             // 使用持久化原生 LiveMirrorSurface 承载 SwapChainPanel，彻底避免 Reactor 重绘引起视频闪烁
             var surfaceHost = Border(Empty())

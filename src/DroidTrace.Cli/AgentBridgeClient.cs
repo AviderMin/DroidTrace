@@ -7,8 +7,8 @@ namespace DroidTrace.Cli;
 
 /// <summary>
 /// 本地 DroidTrace 桌面端 Agent Bridge 客户端：
-/// 自动发现 <c>%LOCALAPPDATA%\DroidTrace\agent-bridge.json</c>；桌面端在线时直接复用其活跃 scrcpy 控制链路与 GPU 最新帧，
-/// 并在左侧实时投屏画布上同步渲染 Agent 操作轨迹；桌面端未运行时返回 null 以便无缝降级至原生 ADB。
+/// 自动发现 <c>%LOCALAPPDATA%\DroidTrace\agent-bridge.json</c>；桌面端在线时直接复用其活跃 scrcpy 控制链路、
+/// GPU 最新帧、目标机绑定与安全策略；遇到 403/423 安全策略拒绝时严格向上抛出，绝不降级绕过。
 /// </summary>
 public sealed class AgentBridgeClient
 {
@@ -20,7 +20,7 @@ public sealed class AgentBridgeClient
 
     private static readonly HttpClient SharedHttp = new()
     {
-        Timeout = TimeSpan.FromSeconds(10),
+        Timeout = TimeSpan.FromSeconds(65),
     };
 
     private readonly string _descriptorPath;
@@ -94,9 +94,23 @@ public sealed class AgentBridgeClient
 
         var url = $"http://127.0.0.1:{desc.Port}/screen" + BuildDeviceQuery(device);
         using var req = CreateRequest(HttpMethod.Get, url, desc.Token);
+        HttpResponseMessage resp;
         try
         {
-            using var resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
+            resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            return null;
+        }
+
+        using (resp)
+        {
+            if (resp.StatusCode is HttpStatusCode.Locked or HttpStatusCode.Forbidden)
+            {
+                var errBody = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                throw new InvalidOperationException(TryReadErrorMessage(errBody) ?? "桌面端安全策略拒绝了该请求。");
+            }
             if (!resp.IsSuccessStatusCode)
                 return null;
             var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
@@ -106,12 +120,9 @@ public sealed class AgentBridgeClient
             var w = TryGetHeaderInt(resp, "X-Screen-Width");
             var h = TryGetHeaderInt(resp, "X-Screen-Height");
             var tid = TryGetHeaderInt(resp, "X-Transport-Id");
+            var serial = resp.Headers.TryGetValues("X-Device-Serial", out var sv) ? sv.FirstOrDefault() ?? "" : "";
             var src = resp.Headers.TryGetValues("X-Source", out var vals) ? vals.FirstOrDefault() ?? "bridge" : "bridge";
-            return new BridgeScreenFrame(bytes, w, h, tid, src);
-        }
-        catch
-        {
-            return null;
+            return new BridgeScreenFrame(bytes, w, h, tid, serial, src);
         }
     }
 
@@ -123,18 +134,55 @@ public sealed class AgentBridgeClient
 
         var url = $"http://127.0.0.1:{desc.Port}/ui-tree" + BuildDeviceQuery(device);
         using var req = CreateRequest(HttpMethod.Get, url, desc.Token);
+        HttpResponseMessage resp;
         try
         {
-            using var resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
-                return null;
-            var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            using var doc = JsonDocument.Parse(json);
-            return doc.RootElement.Clone();
+            resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
         }
         catch
         {
             return null;
+        }
+
+        using (resp)
+        {
+            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            ThrowIfPolicyDenied(resp.StatusCode, body);
+            if (!resp.IsSuccessStatusCode)
+                return null;
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.Clone();
+        }
+    }
+
+    public async Task<JsonElement?> TrySelectDeviceAsync(string device, CancellationToken ct)
+    {
+        var desc = TryLoadLiveDescriptor();
+        if (desc is null)
+            return null;
+
+        var url = $"http://127.0.0.1:{desc.Port}/select-device";
+        using var req = CreateJsonPost(url, desc.Token, new { device });
+        HttpResponseMessage resp;
+        try
+        {
+            resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            return null;
+        }
+
+        using (resp)
+        {
+            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            ThrowIfPolicyDenied(resp.StatusCode, body);
+            if (resp.StatusCode == HttpStatusCode.BadRequest)
+                throw new ArgumentException(TryReadErrorMessage(body) ?? "无效的设备标识。");
+            if (!resp.IsSuccessStatusCode)
+                return null;
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.Clone();
         }
     }
 
@@ -145,11 +193,7 @@ public sealed class AgentBridgeClient
             return null;
 
         var url = $"http://127.0.0.1:{desc.Port}/action";
-        using var req = CreateRequest(HttpMethod.Post, url, desc.Token);
-        var jsonBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload, JsonOpts));
-        var content = new ByteArrayContent(jsonBytes);
-        content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
-        req.Content = content;
+        using var req = CreateJsonPost(url, desc.Token, payload);
 
         HttpResponseMessage resp;
         try
@@ -164,13 +208,9 @@ public sealed class AgentBridgeClient
         using (resp)
         {
             var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            // 用户在桌面端显式锁定/暂停 Agent 介入时，必须尊重用户意图并明确向上抛出，不得绕过
-            if (resp.StatusCode == HttpStatusCode.Locked)
-            {
-                var msg = TryReadErrorMessage(body) ?? "用户已在 DroidTrace 桌面端暂停 AI Agent 介入操控。";
-                throw new InvalidOperationException(msg);
-            }
-
+            ThrowIfPolicyDenied(resp.StatusCode, body);
+            if (resp.StatusCode == HttpStatusCode.BadRequest)
+                throw new ArgumentException(TryReadErrorMessage(body) ?? "操作参数错误。");
             if (!resp.IsSuccessStatusCode)
                 return null;
 
@@ -178,10 +218,61 @@ public sealed class AgentBridgeClient
         }
     }
 
+    public async Task<BridgeShellResult?> TryExecuteShellAsync(string? device, string command, int? timeoutSeconds, CancellationToken ct)
+    {
+        var desc = TryLoadLiveDescriptor();
+        if (desc is null)
+            return null;
+
+        var url = $"http://127.0.0.1:{desc.Port}/shell";
+        using var req = CreateJsonPost(url, desc.Token, new { device, command, timeoutSeconds });
+
+        HttpResponseMessage resp;
+        try
+        {
+            resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            return null;
+        }
+
+        using (resp)
+        {
+            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            ThrowIfPolicyDenied(resp.StatusCode, body);
+            if (resp.StatusCode == HttpStatusCode.BadRequest)
+                throw new ArgumentException(TryReadErrorMessage(body) ?? "ADB Shell 参数错误。");
+            if (!resp.IsSuccessStatusCode)
+                return null;
+
+            return JsonSerializer.Deserialize<BridgeShellResult>(body, JsonOpts);
+        }
+    }
+
+    private static void ThrowIfPolicyDenied(HttpStatusCode statusCode, string body)
+    {
+        if (statusCode is HttpStatusCode.Locked or HttpStatusCode.Forbidden)
+        {
+            var msg = TryReadErrorMessage(body) ?? "DroidTrace 桌面端安全策略拒绝了该操作。";
+            throw new InvalidOperationException(msg);
+        }
+    }
+
     private static HttpRequestMessage CreateRequest(HttpMethod method, string url, string token)
     {
         var req = new HttpRequestMessage(method, url);
         req.Headers.TryAddWithoutValidation("X-DroidTrace-Token", token);
+        return req;
+    }
+
+    private static HttpRequestMessage CreateJsonPost(string url, string token, object payload)
+    {
+        var req = CreateRequest(HttpMethod.Post, url, token);
+        var jsonBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload, JsonOpts));
+        var content = new ByteArrayContent(jsonBytes);
+        content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+        req.Content = content;
         return req;
     }
 
@@ -206,13 +297,23 @@ public sealed class AgentBridgeClient
     private sealed record BridgeDescriptor(int Port, int Pid, string Token);
 }
 
-public sealed record BridgeScreenFrame(byte[] Png, int Width, int Height, int TransportId, string Source);
+public sealed record BridgeScreenFrame(byte[] Png, int Width, int Height, int TransportId, string Serial, string Source);
 
 public sealed record BridgeActionResult(
     int TransportId,
     string Serial,
+    string? DeviceModel,
     string Action,
     string Transport,
     int VideoWidth,
     int VideoHeight,
-    string? Output);
+    string? Output,
+    JsonElement? Data = null);
+
+public sealed record BridgeShellResult(
+    int TransportId,
+    string Serial,
+    string? DeviceModel,
+    string Command,
+    string Output,
+    string Transport);

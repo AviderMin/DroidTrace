@@ -73,13 +73,34 @@ public sealed record CliShellDto(
     string Command,
     string Output);
 
-/// <summary>Agent phone-use 操作结果（点按/长按/滑动/滚动/按键/文本）。</summary>
+/// <summary>Agent phone-use 操作结果（点按/双击/长按/滑动/滚动/按键/文本/系统动作/应用启停）。</summary>
 public sealed record CliPhoneUseDto(
     int TransportId,
     string Serial,
     string Action,
     string? Output,
-    string Transport = "adb-input");
+    string Transport = "adb-input",
+    object? Data = null);
+
+public sealed record CliSelectDeviceDto(
+    int TransportId,
+    string Serial,
+    string Model,
+    bool TargetLocked,
+    string Message);
+
+public sealed record CliAgentStatusDto(
+    bool DesktopRunning,
+    bool AgentControlEnabled,
+    bool AllowAgentShell,
+    string AgentState,
+    int? TargetTransportId,
+    string? TargetModel,
+    bool TargetLocked,
+    string? ActiveAction,
+    object? Mirror,
+    object? Devices,
+    object? RecentAudit);
 
 public sealed record CliUiTreeDto(
     int TransportId,
@@ -133,12 +154,20 @@ public interface IDroidTraceEngine
         string? outZipPath,
         CancellationToken ct = default);
     Task<CliShellDto> RunShellAsync(string? deviceSelector, string command, CancellationToken ct = default);
+    Task<CliSelectDeviceDto> SelectDeviceAsync(string deviceSelector, CancellationToken ct = default);
+    Task<CliAgentStatusDto> GetAgentStatusAsync(string? deviceSelector, CancellationToken ct = default);
     Task<CliPhoneUseDto> TapAsync(string? deviceSelector, int x, int y, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default);
+    Task<CliPhoneUseDto> DoubleTapAsync(string? deviceSelector, int x, int y, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default);
     Task<CliPhoneUseDto> LongPressAsync(string? deviceSelector, int x, int y, int durationMs = 650, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default);
     Task<CliPhoneUseDto> SwipeAsync(string? deviceSelector, int x1, int y1, int x2, int y2, int durationMs = 300, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default);
     Task<CliPhoneUseDto> ScrollAsync(string? deviceSelector, int x, int y, double deltaX, double deltaY, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default);
     Task<CliPhoneUseDto> KeyEventAsync(string? deviceSelector, int keyCode, CancellationToken ct = default);
     Task<CliPhoneUseDto> InputTextAsync(string? deviceSelector, string text, CancellationToken ct = default);
+    Task<CliPhoneUseDto> DeviceActionAsync(string? deviceSelector, string subAction, CancellationToken ct = default);
+    Task<CliPhoneUseDto> LaunchAppAsync(string? deviceSelector, string packageOrComponent, CancellationToken ct = default);
+    Task<CliPhoneUseDto> StopAppAsync(string? deviceSelector, string packageName, CancellationToken ct = default);
+    Task<CliPhoneUseDto> ListPackagesAsync(string? deviceSelector, string? filter = null, bool thirdPartyOnly = true, CancellationToken ct = default);
+    Task<CliPhoneUseDto> GetCurrentAppAsync(string? deviceSelector, CancellationToken ct = default);
     Task<CliUiTreeDto> GetUiTreeAsync(string? deviceSelector, CancellationToken ct = default);
     Task<CliMirrorStatusDto> GetMirrorStatusAsync(string? deviceSelector, CancellationToken ct = default);
     Task<CliPerfDto> GetPerfSnapshotAsync(
@@ -158,6 +187,7 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
     private static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
     private readonly AdbClient _adb;
     private readonly AgentBridgeClient? _bridge;
+    private string? _headlessSelectedDevice;
 
     public DroidTraceEngine(AdbClient? adb = null, AgentBridgeClient? bridge = null)
     {
@@ -482,12 +512,93 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
 
     public async Task<CliShellDto> RunShellAsync(string? deviceSelector, string command, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(command))
-            throw new ArgumentException("shell 命令不能为空。", nameof(command));
+        var policy = AgentCommandPolicy.EvaluateShellCommand(command, allowRootEscalation: false);
+        if (!policy.Allowed)
+            throw new InvalidOperationException(policy.Reason ?? "命令被安全策略拦截。");
+
+        if (_bridge is not null)
+        {
+            var r = await _bridge.TryExecuteShellAsync(deviceSelector, command, 15, ct).ConfigureAwait(false);
+            if (r is not null)
+                return new CliShellDto(r.TransportId, r.Serial, r.Command, r.Output);
+        }
 
         var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
-        var output = await _adb.ShellAsync(dev.TransportId, command, ct).ConfigureAwait(false);
-        return new CliShellDto(dev.TransportId, dev.Serial, command, output);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
+        var output = await _adb.ShellAsync(dev.TransportId, command, timeoutCts.Token).ConfigureAwait(false);
+        return new CliShellDto(dev.TransportId, dev.Serial, command, AgentCommandPolicy.SanitizeOutput(output));
+    }
+
+    public async Task<CliSelectDeviceDto> SelectDeviceAsync(string deviceSelector, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(deviceSelector))
+            throw new ArgumentException("device 不能为空，请提供 transport_id 或设备序列号。", nameof(deviceSelector));
+
+        if (_bridge is not null)
+        {
+            var raw = await _bridge.TrySelectDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+            if (raw is { ValueKind: System.Text.Json.JsonValueKind.Object } obj)
+            {
+                return new CliSelectDeviceDto(
+                    obj.TryGetProperty("transportId", out var t) ? t.GetInt32() : 0,
+                    obj.TryGetProperty("serial", out var s) ? s.GetString() ?? "" : "",
+                    obj.TryGetProperty("model", out var m) ? m.GetString() ?? "" : "",
+                    obj.TryGetProperty("targetLocked", out var l) && l.GetBoolean(),
+                    obj.TryGetProperty("message", out var msg) ? msg.GetString() ?? "已切换目标设备" : "已切换目标设备");
+            }
+        }
+
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        _headlessSelectedDevice = dev.TransportId.ToString();
+        return new CliSelectDeviceDto(
+            dev.TransportId,
+            dev.Serial,
+            dev.Model ?? dev.Serial,
+            false,
+            $"无头模式：已将当前会话默认目标设备设为 {dev.Model ?? dev.Serial} (tid={dev.TransportId})。");
+    }
+
+    public async Task<CliAgentStatusDto> GetAgentStatusAsync(string? deviceSelector, CancellationToken ct = default)
+    {
+        if (_bridge is not null)
+        {
+            var raw = await _bridge.TryGetStatusAsync(deviceSelector, ct).ConfigureAwait(false);
+            if (raw is { ValueKind: System.Text.Json.JsonValueKind.Object } obj)
+            {
+                return new CliAgentStatusDto(
+                    DesktopRunning: true,
+                    AgentControlEnabled: obj.TryGetProperty("agentControlEnabled", out var ac) && ac.GetBoolean(),
+                    AllowAgentShell: !obj.TryGetProperty("allowAgentShell", out var sh) || sh.GetBoolean(),
+                    AgentState: obj.TryGetProperty("agentState", out var st) ? st.GetString() ?? "Ready" : "Ready",
+                    TargetTransportId: obj.TryGetProperty("agentTargetTransportId", out var tt) && tt.ValueKind == System.Text.Json.JsonValueKind.Number ? tt.GetInt32() : null,
+                    TargetModel: obj.TryGetProperty("agentTargetModel", out var tm) ? tm.GetString() : null,
+                    TargetLocked: obj.TryGetProperty("agentTargetLocked", out var tl) && tl.GetBoolean(),
+                    ActiveAction: obj.TryGetProperty("activeAction", out var aa) ? aa.GetString() : null,
+                    Mirror: obj.TryGetProperty("mirror", out var mir) ? mir.Clone() : null,
+                    Devices: obj.TryGetProperty("devices", out var devs) ? devs.Clone() : null,
+                    RecentAudit: obj.TryGetProperty("recentAudit", out var aud) ? aud.Clone() : null);
+            }
+        }
+
+        var list = await ListDevicesAsync(ct).ConfigureAwait(false);
+        var active = string.IsNullOrWhiteSpace(_headlessSelectedDevice)
+            ? list.FirstOrDefault()
+            : list.FirstOrDefault(d => d.TransportId.ToString() == _headlessSelectedDevice || string.Equals(d.Serial, _headlessSelectedDevice, StringComparison.OrdinalIgnoreCase))
+              ?? list.FirstOrDefault();
+
+        return new CliAgentStatusDto(
+            DesktopRunning: false,
+            AgentControlEnabled: true,
+            AllowAgentShell: true,
+            AgentState: "HeadlessReady",
+            TargetTransportId: active?.TransportId,
+            TargetModel: active?.Model,
+            TargetLocked: false,
+            ActiveAction: null,
+            Mirror: null,
+            Devices: list,
+            RecentAudit: Array.Empty<object>());
     }
 
     public async Task<CliPhoneUseDto> TapAsync(
@@ -503,6 +614,23 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
         var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
         var output = await _adb.TapAsync(dev.TransportId, x, y, ct).ConfigureAwait(false);
         return new CliPhoneUseDto(dev.TransportId, dev.Serial, "tap", output);
+    }
+
+    public async Task<CliPhoneUseDto> DoubleTapAsync(
+        string? deviceSelector, int x, int y, int? coordWidth = null, int? coordHeight = null, CancellationToken ct = default)
+    {
+        if (_bridge is not null)
+        {
+            var r = await _bridge.TryExecuteActionAsync(new { device = deviceSelector, action = "double_tap", x, y, coordWidth, coordHeight }, ct).ConfigureAwait(false);
+            if (r is not null)
+                return new CliPhoneUseDto(r.TransportId, r.Serial, r.Action, r.Output, r.Transport);
+        }
+
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        await _adb.TapAsync(dev.TransportId, x, y, ct).ConfigureAwait(false);
+        await Task.Delay(75, ct).ConfigureAwait(false);
+        var output = await _adb.TapAsync(dev.TransportId, x, y, ct).ConfigureAwait(false);
+        return new CliPhoneUseDto(dev.TransportId, dev.Serial, "double_tap", output);
     }
 
     public async Task<CliPhoneUseDto> LongPressAsync(
@@ -579,6 +707,116 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
         var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
         var output = await _adb.InputTextAsync(dev.TransportId, text, ct).ConfigureAwait(false);
         return new CliPhoneUseDto(dev.TransportId, dev.Serial, "input_text", output);
+    }
+
+    public async Task<CliPhoneUseDto> DeviceActionAsync(string? deviceSelector, string subAction, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(subAction))
+            throw new ArgumentException("subAction 不能为空。", nameof(subAction));
+
+        if (_bridge is not null)
+        {
+            var r = await _bridge.TryExecuteActionAsync(new { device = deviceSelector, action = "device_action", subAction }, ct).ConfigureAwait(false);
+            if (r is not null)
+                return new CliPhoneUseDto(r.TransportId, r.Serial, r.Action, r.Output, r.Transport);
+        }
+
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var sub = subAction.Trim().ToLowerInvariant();
+        string output = sub switch
+        {
+            "home" => await _adb.KeyEventAsync(dev.TransportId, 3, ct).ConfigureAwait(false),
+            "back" => await _adb.KeyEventAsync(dev.TransportId, 4, ct).ConfigureAwait(false),
+            "recents" or "app_switch" => await _adb.KeyEventAsync(dev.TransportId, 187, ct).ConfigureAwait(false),
+            "wake" => await _adb.KeyEventAsync(dev.TransportId, 224, ct).ConfigureAwait(false),
+            "sleep" => await _adb.KeyEventAsync(dev.TransportId, 223, ct).ConfigureAwait(false),
+            "expand_notifications" => await _adb.ShellAsync(dev.TransportId, "cmd statusbar expand-notifications", ct).ConfigureAwait(false),
+            "collapse_panels" => await _adb.ShellAsync(dev.TransportId, "cmd statusbar collapse", ct).ConfigureAwait(false),
+            _ => throw new ArgumentException($"未知或当前模式不支持的 device_action：'{subAction}'"),
+        };
+        return new CliPhoneUseDto(dev.TransportId, dev.Serial, "device_action", output);
+    }
+
+    public async Task<CliPhoneUseDto> LaunchAppAsync(string? deviceSelector, string packageOrComponent, CancellationToken ct = default)
+    {
+        var pkg = (packageOrComponent ?? "").Trim();
+        if (!AgentCommandPolicy.IsValidPackageName(pkg) && !AgentCommandPolicy.IsValidComponentName(pkg))
+            throw new ArgumentException($"非法包名或组件名：'{packageOrComponent}'");
+
+        if (_bridge is not null)
+        {
+            var r = await _bridge.TryExecuteActionAsync(new { device = deviceSelector, action = "launch_app", package = pkg }, ct).ConfigureAwait(false);
+            if (r is not null)
+                return new CliPhoneUseDto(r.TransportId, r.Serial, r.Action, r.Output, r.Transport);
+        }
+
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var cmd = AgentCommandPolicy.IsValidComponentName(pkg)
+            ? $"am start -n {pkg}"
+            : $"monkey -p {pkg} -c android.intent.category.LAUNCHER 1";
+        var output = await _adb.ShellAsync(dev.TransportId, cmd, ct).ConfigureAwait(false);
+        return new CliPhoneUseDto(dev.TransportId, dev.Serial, "launch_app", output, "adb-am");
+    }
+
+    public async Task<CliPhoneUseDto> StopAppAsync(string? deviceSelector, string packageName, CancellationToken ct = default)
+    {
+        var pkg = (packageName ?? "").Trim();
+        if (!AgentCommandPolicy.IsValidPackageName(pkg))
+            throw new ArgumentException($"非法包名：'{packageName}'");
+
+        if (_bridge is not null)
+        {
+            var r = await _bridge.TryExecuteActionAsync(new { device = deviceSelector, action = "stop_app", package = pkg }, ct).ConfigureAwait(false);
+            if (r is not null)
+                return new CliPhoneUseDto(r.TransportId, r.Serial, r.Action, r.Output, r.Transport);
+        }
+
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var output = await _adb.ShellAsync(dev.TransportId, $"am force-stop {pkg}", ct).ConfigureAwait(false);
+        return new CliPhoneUseDto(dev.TransportId, dev.Serial, "stop_app", output, "adb-am");
+    }
+
+    public async Task<CliPhoneUseDto> ListPackagesAsync(string? deviceSelector, string? filter = null, bool thirdPartyOnly = true, CancellationToken ct = default)
+    {
+        if (_bridge is not null)
+        {
+            var r = await _bridge.TryExecuteActionAsync(new { device = deviceSelector, action = "list_packages", filter, thirdPartyOnly }, ct).ConfigureAwait(false);
+            if (r is not null)
+                return new CliPhoneUseDto(r.TransportId, r.Serial, r.Action, r.Output, r.Transport, r.Data);
+        }
+
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var raw = await _adb.ShellAsync(dev.TransportId, thirdPartyOnly ? "pm list packages -3" : "pm list packages", ct).ConfigureAwait(false);
+        var f = filter?.Trim();
+        var pkgs = raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.StartsWith("package:", StringComparison.Ordinal) ? l[8..].Trim() : l.Trim())
+            .Where(p => !string.IsNullOrEmpty(p) && (string.IsNullOrEmpty(f) || p.Contains(f, StringComparison.OrdinalIgnoreCase)))
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .Take(200)
+            .ToArray();
+        return new CliPhoneUseDto(dev.TransportId, dev.Serial, "list_packages", null, "adb-pm", pkgs);
+    }
+
+    public async Task<CliPhoneUseDto> GetCurrentAppAsync(string? deviceSelector, CancellationToken ct = default)
+    {
+        if (_bridge is not null)
+        {
+            var r = await _bridge.TryExecuteActionAsync(new { device = deviceSelector, action = "get_current_app" }, ct).ConfigureAwait(false);
+            if (r is not null)
+                return new CliPhoneUseDto(r.TransportId, r.Serial, r.Action, r.Output, r.Transport, r.Data);
+        }
+
+        var dev = await ResolveDeviceAsync(deviceSelector, ct).ConfigureAwait(false);
+        var raw = await _adb.ShellAsync(dev.TransportId, "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp|mScreenOn|mAwake' | head -n 8", ct).ConfigureAwait(false);
+        var (w, h) = await GetPhysicalSizeAsync(dev.TransportId, ct).ConfigureAwait(false);
+        var focusLine = raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault(l => l.Contains('/'));
+        string? pkg = null, act = null;
+        if (!string.IsNullOrWhiteSpace(focusLine))
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(focusLine, @"([A-Za-z][A-Za-z0-9_.]*)/([A-Za-z0-9_.$]+)");
+            if (m.Success) { pkg = m.Groups[1].Value; act = m.Groups[2].Value; }
+        }
+        return new CliPhoneUseDto(dev.TransportId, dev.Serial, "get_current_app", null, "adb-dumpsys", new { package = pkg, activity = act, screenWidth = w, screenHeight = h });
     }
 
     public async Task<CliUiTreeDto> GetUiTreeAsync(string? deviceSelector, CancellationToken ct = default)
@@ -763,15 +1001,17 @@ public sealed class DroidTraceEngine : IDroidTraceEngine
         if (online.Length == 0)
             throw new InvalidOperationException("未检测到在线 Android 设备（请检查 USB 调试或无线连接）。");
 
-        if (string.IsNullOrWhiteSpace(selector))
+        var effectiveSelector = string.IsNullOrWhiteSpace(selector) ? _headlessSelectedDevice : selector;
+
+        if (string.IsNullOrWhiteSpace(effectiveSelector))
         {
             if (online.Length == 1)
                 return online[0];
             var list = string.Join(", ", online.Select(d => $"{d.TransportId}:{d.Serial}({d.Model ?? "?"})"));
-            throw new InvalidOperationException($"当前有 {online.Length} 台设备在线，请通过 device 参数指定 transport_id 或序列号：{list}");
+            throw new InvalidOperationException($"当前有 {online.Length} 台设备在线，请先调用 select_device 或通过 device 参数指定 transport_id 或序列号：{list}");
         }
 
-        var key = selector.Trim();
+        var key = effectiveSelector.Trim();
         if (int.TryParse(key, out var tid))
         {
             var byTid = online.FirstOrDefault(d => d.TransportId == tid);

@@ -99,7 +99,7 @@ public static class ManifestBuilder
             return plus > 0 ? info[..plus] : info;
         }
         var ver = asm.GetName().Version;
-        return ver is not null ? ver.ToString(3) : "0.1.2";
+        return ver is not null ? ver.ToString(3) : "0.1.3";
     }
 
     /// <summary>只写不读的接收器：一边累计 SHA256，一边统计字节数，不驻留内容。</summary>

@@ -242,6 +242,18 @@ public sealed class ScrcpySession : IAsyncDisposable
     public Task RotateDeviceAsync(CancellationToken ct = default)
         => SendControlPacketAsync(ScrcpyControlProtocol.EncodeRotateDevice(), ct);
 
+    /// <summary>展开设备通知栏。</summary>
+    public Task ExpandNotificationsAsync(CancellationToken ct = default)
+        => SendControlPacketAsync(ScrcpyControlProtocol.EncodeExpandNotificationPanel(), ct);
+
+    /// <summary>收起通知栏/快捷设置面板。</summary>
+    public Task CollapsePanelsAsync(CancellationToken ct = default)
+        => SendControlPacketAsync(ScrcpyControlProtocol.EncodeCollapsePanels(), ct);
+
+    /// <summary>设置屏幕开关状态。</summary>
+    public Task SetDisplayPowerAsync(bool on, CancellationToken ct = default)
+        => SendControlPacketAsync(ScrcpyControlProtocol.EncodeSetDisplayPower(on), ct);
+
     private async Task SendControlPacketAsync(byte[] packet, CancellationToken ct)
     {
         var control = _control ?? throw new InvalidOperationException("当前 scrcpy 会话未开启控制通道。");

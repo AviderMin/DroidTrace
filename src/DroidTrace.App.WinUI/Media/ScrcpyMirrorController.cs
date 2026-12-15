@@ -280,6 +280,24 @@ public sealed class ScrcpyMirrorController : IAsyncDisposable
         return session.RotateDeviceAsync(ct);
     }
 
+    public Task ExpandNotificationsAsync(CancellationToken ct = default)
+    {
+        var session = _session ?? throw new InvalidOperationException("实时投屏尚未连接。");
+        return session.ExpandNotificationsAsync(ct);
+    }
+
+    public Task CollapsePanelsAsync(CancellationToken ct = default)
+    {
+        var session = _session ?? throw new InvalidOperationException("实时投屏尚未连接。");
+        return session.CollapsePanelsAsync(ct);
+    }
+
+    public Task SetDisplayPowerAsync(bool on, CancellationToken ct = default)
+    {
+        var session = _session ?? throw new InvalidOperationException("实时投屏尚未连接。");
+        return session.SetDisplayPowerAsync(on, ct);
+    }
+
     public Task<byte[]?> CaptureLatestPngAsync(CancellationToken ct = default)
         => _renderer?.CaptureLatestPngAsync(ct) ?? Task.FromResult<byte[]?>(null);
 

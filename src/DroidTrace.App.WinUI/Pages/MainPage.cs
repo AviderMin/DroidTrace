@@ -335,6 +335,7 @@ public sealed class MainPage : Component
                 snap.LastScreenshot,
                 snap.ScreenshotError,
                 snap.Mirror,
+                snap.Agent,
                 svc.SelectedMirrorController,
                 mirrorCollapsed,
                 () => setMirrorCollapsed(!mirrorCollapsed),
@@ -380,6 +381,11 @@ public sealed class MainPage : Component
                 ClickDeviceModel,
                 SelectLink,
                 d => setRootGuideDevice(d),
+                tid =>
+                {
+                    svc.ToggleAgentTargetLock(tid);
+                    setSnap(svc.Snapshot());
+                },
                 RefreshDevices).Grid(row: 1),
             mainWorkspace,
             CaptureControlBar.Render(

@@ -14,9 +14,9 @@
 - **多设备自动切换**：以 ADB `transport_id` 隔离会话、按 `ro.serialno` 自动聚合 USB 与无线链路，切换设备卡片即自动切换投屏与日志上下文。
 
 ### 2. AI Agent 实时介入操控（CLI + MCP）
-- **标准 MCP (`stdio`) 服务端**：内置 21 个工具，覆盖设备管理、ROOT 探测、实时观屏（`get_screen` 直接返回 PNG 图像）、结构化 UI 控件树（`get_ui_tree` 输出可交互元素中心坐标）、触摸/长按/滑动/滚动/按键/中英文输入、性能采样、无线配对与诊断打包。
-- **桌面端 Agent Bridge 实时联动**：当 DroidTrace 桌面端运行时，本地 CLI / MCP 请求自动经由随机 Token 保护的本机 Bridge 直连当前活跃的 `scrcpy-control` 通道与 GPU 最新帧（毫秒级响应），并在左侧镜像画布上实时可视化呈现 **Agent 点击圆环 / 滑动轨迹 / 动作提示**。
-- **随时一键接管**：左侧投屏顶栏提供 **「Agent / 已锁定」** 开关，用户可随时暂停或恢复 AI 介入；桌面端未运行时 CLI/MCP 自动无缝降级至原生 ADB 独立运行。
+- **标准 MCP (`stdio`) 服务端**：内置 29 个工具，覆盖多机目标选择（`select_device` / `get_agent_status`）、设备管理、ROOT 探测、实时观屏（`get_screen`）、结构化 UI 控件树（`get_ui_tree`）、完整 Phone-Use（点按/双击/长按/滑动/滚动/按键/中英文输入/系统动作/应用启停/前台应用与包列表）、受安全护栏保护的 ADB Shell、性能采样、无线配对与诊断打包。
+- **桌面端 Agent Bridge 实时联动**：当 DroidTrace 桌面端运行时，本地 CLI / MCP 请求自动经由随机 Token 保护的本机 Bridge 直连当前活跃的 `scrcpy-control` 通道与 GPU 最新帧（毫秒级响应），并在顶部设备卡片明确标注 **「Agent 目标 / Agent 专属 / Agent 控制中 / Agent 已暂停」**，同时在左侧镜像画布上实时可视化呈现 Agent 操作轨迹与命令摘要。
+- **安全与随时一键接管**：内置高危 ADB 命令拦截护栏（禁止删根/系统分区、裸写块设备、刷机重启、卸载核心系统组件及未授权 `su` 提权），支持一键锁定专属目标机、暂停 Agent 介入或单独禁用 ADB Shell；桌面端未运行时 CLI/MCP 自动无缝降级至原生 ADB 且同样执行安全护栏。
 
 ### 3. 系统级日志、性能监控与诊断打包
 - **实时 Logcat 与虚拟化检索**：连接即持续读取，基于固定行高虚拟化列表实现级别筛选、关键词过滤与暂停冻结，高流量下不卡顿。
@@ -90,12 +90,19 @@ droidtrace perf -n 5 --json                      # 连续采样 5 次 FPS / CPU 
 droidtrace shell "getprop ro.build.display.id"   # 执行 ADB shell 命令
 
 # 投屏与 AI Agent 操控（桌面端运行时自动走 scrcpy 毫秒级通道并显示轨迹）
+droidtrace select-device 3 --json                # 绑定目标操控设备并同步切换桌面投屏
+droidtrace agent-status --json                   # 查看当前目标机、控制状态、安全开关与审计日志
 droidtrace mirror-status --json                  # 查询桌面投屏状态、分辨率与 FPS
+droidtrace current-app --json                    # 查看当前前台应用与屏幕分辨率
+droidtrace packages --json                       # 列出第三方已安装应用包名
+droidtrace launch com.android.settings --json    # 直接启动指定应用
 droidtrace ui-tree --json                        # 导出当前页面 UI 控件树与中心坐标
 droidtrace tap 540 1200 --json                   # 点按屏幕
+droidtrace double-tap 540 1200 --json            # 双击屏幕
 droidtrace long-press 540 1200 800 --json        # 长按 800ms
 droidtrace swipe 540 1600 540 600 300 --json     # 滑动屏幕
 droidtrace scroll 540 1200 -0.5 --json           # 平滑滚动
+droidtrace action home --json                    # 系统动作（home/back/recents/wake/sleep/rotate）
 droidtrace key 4 --json                          # 发送按键（3=HOME, 4=BACK, 66=ENTER）
 droidtrace text "你好 DroidTrace" --json          # 注入中英文文本
 

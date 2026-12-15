@@ -11,13 +11,14 @@ public static class DeviceStrip
         Action<DeviceVm> clickDeviceModel,
         Action<int> selectLink,
         Action<DeviceVm> openRootGuide,
+        Action<int> toggleAgentTarget,
         Action refreshDevices)
     {
         if (s.Devices.Count == 0)
             return RenderEmptyState(s.IsBusy, refreshDevices).Margin(12, 4, 12, 4);
 
         var cards = s.Devices
-            .Select(d => BuildCard(d, clickDeviceModel, selectLink, openRootGuide))
+            .Select(d => BuildCard(d, s.Agent.ControlEnabled, clickDeviceModel, selectLink, openRootGuide, toggleAgentTarget))
             .ToArray();
 
         var scroll = ScrollView(HStack(8, cards)) with
@@ -59,9 +60,11 @@ public static class DeviceStrip
 
     private static Element BuildCard(
         DeviceVm d,
+        bool agentEnabled,
         Action<DeviceVm> clickDeviceModel,
         Action<int> selectLink,
-        Action<DeviceVm> openRootGuide)
+        Action<DeviceVm> openRootGuide,
+        Action<int> toggleAgentTarget)
     {
         var selectionBar = Border(Empty())
             .Width(4)
@@ -176,11 +179,77 @@ public static class DeviceStrip
                     .ToolTip("su 获取失败，点击查看 Magisk / KernelSU 授权方法并重试"),
         };
 
+        // Agent 目标与实时控制状态按钮（明确标注 Agent 具体控制哪台机子及当前状态）
+        string agentGlyph;
+        string agentLabel;
+        ThemeRef agentBg;
+        ThemeRef agentFg;
+        string agentTip;
+
+        if (d.IsAgentActive && agentEnabled)
+        {
+            agentGlyph = "\uE99A";
+            agentLabel = "Agent 控制中";
+            agentBg = Theme.Accent;
+            agentFg = Theme.Ref("TextOnAccentFillColorPrimaryBrush");
+            agentTip = $"AI Agent 正在控制 {d.Model}：{d.AgentActionHint ?? "执行中"}\n点击可将 Agent 专属锁定在此设备或解除锁定";
+        }
+        else if (d.IsAgentTarget && !agentEnabled)
+        {
+            agentGlyph = "\uE72E";
+            agentLabel = d.IsAgentLocked ? "Agent 专属·已暂停" : "Agent 已暂停";
+            agentBg = Theme.SystemNeutralBackground;
+            agentFg = Theme.SecondaryText;
+            agentTip = $"当前目标设备为 {d.Model}，但 AI Agent 介入已暂停（可在投屏栏恢复）";
+        }
+        else if (d.IsAgentLocked)
+        {
+            agentGlyph = "\uE72E";
+            agentLabel = "Agent 专属";
+            agentBg = Theme.SystemAttentionBackground;
+            agentFg = Theme.SystemAttention;
+            agentTip = $"AI Agent 已专属锁定为 {d.Model} (tid={d.ActiveTransportId})，其他设备受保护；再次点击解除锁定";
+        }
+        else if (d.IsAgentTarget)
+        {
+            agentGlyph = "\uE99A";
+            agentLabel = "Agent 目标";
+            agentBg = Theme.SystemAttentionBackground;
+            agentFg = Theme.SystemAttention;
+            agentTip = $"当前为 AI Agent 默认控制目标（跟随选中设备）；点击锁定为专属目标机";
+        }
+        else
+        {
+            agentGlyph = "\uE99A";
+            agentLabel = "指派 Agent";
+            agentBg = Theme.SystemNeutralBackground;
+            agentFg = Theme.SecondaryText;
+            agentTip = $"点击将 AI Agent 控制权专属指派给 {d.Model} (tid={d.ActiveTransportId})";
+        }
+
+        var agentBtn = Button(
+                HStack(4,
+                    UiKit.Glyph(agentGlyph, 11).Foreground(agentFg).VAlign(VerticalAlignment.Center),
+                    Caption(agentLabel).SemiBold().Foreground(agentFg).VAlign(VerticalAlignment.Center)),
+                () => toggleAgentTarget(d.ActiveTransportId))
+            .Resources(r => r
+                .Set("ButtonBackground", agentBg)
+                .Set("ButtonBackgroundPointerOver", agentBg)
+                .Set("ButtonBackgroundPressed", agentBg)
+                .Set("ButtonBorderBrush", d.IsAgentActive || d.IsAgentLocked ? Theme.Accent : Theme.ControlStroke)
+                .Set("ButtonBorderBrushPointerOver", Theme.Accent))
+            .CornerRadius(4)
+            .Padding(8, 3, 8, 3)
+            .AutomationName($"{d.Model} {agentLabel}")
+            .ToolTip(agentTip);
+
         var rightZone = VStack(4,
-            d.IsRecording
-                ? UiKit.StatusPill("\uE7C8", "REC", Theme.SystemCriticalBackground, Theme.SystemCritical)
-                : null,
-            rootStatusControl)
+            HStack(4,
+                d.IsRecording
+                    ? UiKit.StatusPill("\uE7C8", "REC", Theme.SystemCriticalBackground, Theme.SystemCritical)
+                    : null,
+                agentBtn).HAlign(HorizontalAlignment.Right),
+            rootStatusControl.HAlign(HorizontalAlignment.Right))
             .HAlign(HorizontalAlignment.Right)
             .VAlign(VerticalAlignment.Center);
 
@@ -193,13 +262,17 @@ public static class DeviceStrip
             rightZone.Grid(column: 3))
             .Set(g => g.ColumnSpacing = 10);
 
+        var cardBorder = d.IsAgentActive && agentEnabled
+            ? Theme.Accent
+            : Theme.CardStroke;
+
         return Border(cardGrid)
             .Background(Theme.CardBackground)
-            .WithBorder(Theme.CardStroke, 1)
+            .WithBorder(cardBorder, d.IsAgentActive && agentEnabled ? 1.5 : 1)
             .CornerRadius(8)
             .Padding(10, 8, 12, 8)
-            .MinWidth(328)
-            .MaxWidth(440)
+            .MinWidth(352)
+            .MaxWidth(480)
             .WithKey(d.SerialNo);
     }
 }

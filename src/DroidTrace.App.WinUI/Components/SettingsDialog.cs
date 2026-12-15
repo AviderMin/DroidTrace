@@ -53,6 +53,9 @@ public sealed class SettingsDialog : Component<SettingsDialogProps>
         var (autoRoot, setAutoRoot) = UseState(initial.AutoProbeRootOnConnect);
         var (autoShot, setAutoShot) = UseState(initial.AutoScreenshotOnConnect);
         var (exportDir, setExportDir) = UseState(initial.ExportDirectory);
+        var (agentEnabled, setAgentEnabled) = UseState(svc.AgentControlEnabled);
+        var (agentShellEnabled, setAgentShellEnabled) = UseState(svc.AgentShellEnabled);
+        var agentSnap = svc.Snapshot().Agent;
 
         var cliExe = ResolveCliExecutablePath();
         var mcpJson = BuildMcpConfigJson(cliExe);
@@ -255,16 +258,57 @@ public sealed class SettingsDialog : Component<SettingsDialogProps>
             .CornerRadius(8)
             .Padding(12);
 
+        var targetLabel = string.IsNullOrWhiteSpace(agentSnap.TargetModel)
+            ? "未连接在线设备"
+            : $"{agentSnap.TargetModel} (tid={agentSnap.TargetTransportId})" + (agentSnap.TargetLocked ? " · 专属锁定" : " · 跟随当前选中设备");
+        var auditLines = agentSnap.RecentAudit.Count == 0
+            ? "暂无 Agent 操作记录"
+            : string.Join("\n", agentSnap.RecentAudit.Take(4).Select(a =>
+                $"{a.Timestamp:HH:mm:ss} [{a.Status}] {a.DeviceModel} · {a.Summary}"));
+
         var aiSection = Border(
-            VStack(8,
-                BodyStrong("AI 控制接入（CLI + 标准 MCP Server）"),
-                Caption("可通过命令行脚本或 Model Context Protocol (stdio) 让 AI 助手直接列出设备、探测 Root、截屏并抓取诊断包。")
-                    .Foreground(Theme.SecondaryText)
+            VStack(10,
+                BodyStrong("AI Agent 接入与安全策略（CLI + 标准 MCP Server）"),
+                Caption($"当前控制目标：{targetLabel} · 状态：{agentSnap.State}")
+                    .Foreground(Theme.AccentText)
                     .TextWrapping(TextWrapping.WrapWholeWords),
+                Grid(
+                    columns: [GridSize.Star(), GridSize.Auto],
+                    rows: [GridSize.Auto],
+                    VStack(2,
+                        Body("允许 AI Agent 介入操控手机"),
+                        Caption("关闭后将拒绝一切 Agent 触控、应用启停与 ADB 命令（随时可在左侧投屏栏切换）").Foreground(Theme.SecondaryText))
+                        .VAlign(VerticalAlignment.Center)
+                        .Grid(column: 0),
+                    ToggleSwitch(agentEnabled, v => { setAgentEnabled(v); svc.SetAgentControlEnabled(v); }, "允许", "暂停")
+                        .VAlign(VerticalAlignment.Center)
+                        .Grid(column: 1))
+                    .Set(g => g.ColumnSpacing = 12),
+                Grid(
+                    columns: [GridSize.Star(), GridSize.Auto],
+                    rows: [GridSize.Auto],
+                    VStack(2,
+                        Body("允许 Agent 执行受控 ADB Shell 命令"),
+                        Caption("内置安全护栏：自动拦截格式化、删除根目录/系统分区、刷机重启、卸载核心系统包及未授权 su 提权").Foreground(Theme.SecondaryText))
+                        .VAlign(VerticalAlignment.Center)
+                        .Grid(column: 0),
+                    ToggleSwitch(agentShellEnabled, v => { setAgentShellEnabled(v); svc.SetAgentShellEnabled(v); }, "允许", "禁用")
+                        .VAlign(VerticalAlignment.Center)
+                        .Grid(column: 1))
+                    .Set(g => g.ColumnSpacing = 12),
                 Caption($"CLI / MCP 可执行路径：{cliExe}")
                     .FontFamily(UiKit.MonoFont)
                     .Foreground(Theme.SecondaryText)
                     .TextWrapping(TextWrapping.WrapWholeWords),
+                Border(
+                    Caption(auditLines)
+                        .FontFamily(UiKit.MonoFont)
+                        .Foreground(Theme.SecondaryText)
+                        .TextWrapping(TextWrapping.WrapWholeWords))
+                    .Background(Theme.CardBackground)
+                    .WithBorder(Theme.CardStroke, 1)
+                    .CornerRadius(6)
+                    .Padding(8),
                 HStack(8,
                     Button(HStack(8, UiKit.Glyph("\uE8C8"), TextBlock("复制 MCP 配置 JSON")),
                         () => CopyText(mcpJson, "MCP Server 配置 JSON"))

@@ -28,7 +28,11 @@ public sealed record DeviceVm(
     AdbTransportType SelectedLink,
     IReadOnlyList<DeviceLinkVm> Links,
     bool IsRecording,
-    bool IsSelected);
+    bool IsSelected,
+    bool IsAgentTarget = false,
+    bool IsAgentLocked = false,
+    bool IsAgentActive = false,
+    string? AgentActionHint = null);
 
 public sealed record LogRow(long Seq, string Time, string Level, string Tag, string Message);
 
@@ -45,6 +49,46 @@ public enum ToastKind
 }
 
 public sealed record ToastItem(long Id, string Title, string Message, ToastKind Kind, DateTimeOffset ExpiresAt);
+
+public enum AgentControlState
+{
+    Paused,
+    Ready,
+    Executing,
+}
+
+public sealed record AgentAuditEntry(
+    long Id,
+    DateTimeOffset Timestamp,
+    int? TransportId,
+    string DeviceModel,
+    string Action,
+    string Summary,
+    string Status,
+    long DurationMs);
+
+public sealed record AgentStateVm(
+    bool ControlEnabled,
+    bool ShellEnabled,
+    int? TargetTransportId,
+    string? TargetModel,
+    string? TargetSerial,
+    bool TargetLocked,
+    AgentControlState State,
+    string? ActiveActionSummary,
+    IReadOnlyList<AgentAuditEntry> RecentAudit)
+{
+    public static AgentStateVm Empty { get; } = new(
+        true,
+        true,
+        null,
+        null,
+        null,
+        false,
+        AgentControlState.Ready,
+        null,
+        Array.Empty<AgentAuditEntry>());
+}
 
 /// <summary>Agent 介入操作的实时视觉轨迹事件（归一化坐标 0..1）。</summary>
 public sealed record AgentVisualAction(
@@ -110,7 +154,8 @@ public sealed record UiSnapshot(
     string? BusyText,
     IReadOnlyList<ToastItem> Toasts,
     string StatusText,
-    LiveMirrorVm Mirror)
+    LiveMirrorVm Mirror,
+    AgentStateVm Agent)
 {
     public static UiSnapshot Empty { get; } = new(
         Array.Empty<DeviceVm>(),
@@ -131,7 +176,8 @@ public sealed record UiSnapshot(
         null,
         Array.Empty<ToastItem>(),
         "正在初始化…",
-        LiveMirrorVm.Empty);
+        LiveMirrorVm.Empty,
+        AgentStateVm.Empty);
 }
 
 public sealed record ExportVm(

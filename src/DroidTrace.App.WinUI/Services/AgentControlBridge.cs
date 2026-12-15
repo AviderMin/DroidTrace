@@ -2,15 +2,28 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace DroidTrace.App.WinUI.Services;
 
+/// <summary>Agent Bridge 安全拒绝异常（映射为明确的 HTTP 403 / 423 状态码，客户端不得绕过）。</summary>
+public sealed class AgentPolicyDeniedException : Exception
+{
+    public int HttpStatusCode { get; }
+
+    public AgentPolicyDeniedException(string message, int httpStatusCode = 403)
+        : base(message)
+    {
+        HttpStatusCode = httpStatusCode;
+    }
+}
+
 /// <summary>
 /// 轻量本机 Agent 介入桥（127.0.0.1 临时端口 + 随机 Token）：
-/// 将正在运行的桌面端实时投屏（scrcpy control socket + GPU 最新帧）暴露给本地 <c>droidtrace</c> CLI / MCP Server，
-/// 实现毫秒级 AI 操作、零等待看屏与左侧投屏画布上的操作轨迹实时联动。
+/// 将正在运行的桌面端实时投屏（scrcpy control socket + GPU 最新帧）、目标机绑定、受控 ADB Shell
+/// 与审计记录暴露给本地 <c>droidtrace</c> CLI / MCP Server，并与桌面 UI 实时联动。
 /// </summary>
 public sealed class AgentControlBridge : IAsyncDisposable
 {
@@ -19,6 +32,7 @@ public sealed class AgentControlBridge : IAsyncDisposable
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     private readonly WorkspaceService _workspace;
@@ -85,8 +99,8 @@ public sealed class AgentControlBridge : IAsyncDisposable
         {
             try
             {
-                client.ReceiveTimeout = 15_000;
-                client.SendTimeout = 15_000;
+                client.ReceiveTimeout = 65_000;
+                client.SendTimeout = 65_000;
                 using var stream = client.GetStream();
 
                 var req = await ReadHttpRequestAsync(stream, _cts.Token).ConfigureAwait(false);
@@ -141,6 +155,7 @@ public sealed class AgentControlBridge : IAsyncDisposable
                         ["X-Screen-Width"] = frame.Width.ToString(),
                         ["X-Screen-Height"] = frame.Height.ToString(),
                         ["X-Transport-Id"] = frame.TransportId.ToString(),
+                        ["X-Device-Serial"] = frame.Serial,
                         ["X-Source"] = frame.Source,
                     }).ConfigureAwait(false);
                 return;
@@ -153,14 +168,22 @@ public sealed class AgentControlBridge : IAsyncDisposable
                 return;
             }
 
-            if (req.Method == "POST" && path == "/action")
+            if (req.Method == "POST" && path == "/select-device")
             {
-                if (!_workspace.AgentControlEnabled)
+                var body = JsonSerializer.Deserialize<AgentSelectDeviceRequest>(req.Body, JsonOpts);
+                if (body is null || string.IsNullOrWhiteSpace(body.Device))
                 {
-                    await WriteJsonAsync(stream, 423, new { error = "用户已在 DroidTrace 桌面端暂停 AI Agent 介入操控，请点击左侧投屏顶栏「已锁定」按钮恢复。" }).ConfigureAwait(false);
+                    await WriteJsonAsync(stream, 400, new { error = "请求体缺少 device 参数（transport_id 或序列号）。" }).ConfigureAwait(false);
                     return;
                 }
 
+                var result = _workspace.SelectAgentTargetFromBridge(body.Device);
+                await WriteJsonAsync(stream, 200, result).ConfigureAwait(false);
+                return;
+            }
+
+            if (req.Method == "POST" && path == "/action")
+            {
                 var body = JsonSerializer.Deserialize<AgentActionRequest>(req.Body, JsonOpts);
                 if (body is null || string.IsNullOrWhiteSpace(body.Action))
                 {
@@ -173,7 +196,29 @@ public sealed class AgentControlBridge : IAsyncDisposable
                 return;
             }
 
+            if (req.Method == "POST" && path == "/shell")
+            {
+                var body = JsonSerializer.Deserialize<AgentShellRequest>(req.Body, JsonOpts);
+                if (body is null || string.IsNullOrWhiteSpace(body.Command))
+                {
+                    await WriteJsonAsync(stream, 400, new { error = "请求体缺少 command 字段。" }).ConfigureAwait(false);
+                    return;
+                }
+
+                var result = await _workspace.ExecuteAgentShellAsync(body, ct).ConfigureAwait(false);
+                await WriteJsonAsync(stream, 200, result).ConfigureAwait(false);
+                return;
+            }
+
             await WriteJsonAsync(stream, 404, new { error = $"Unknown endpoint: {req.Method} {path}" }).ConfigureAwait(false);
+        }
+        catch (AgentPolicyDeniedException ex)
+        {
+            await WriteJsonAsync(stream, ex.HttpStatusCode, new { error = ex.Message }).ConfigureAwait(false);
+        }
+        catch (ArgumentException ex)
+        {
+            await WriteJsonAsync(stream, 400, new { error = ex.Message }).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -278,6 +323,7 @@ public sealed class AgentControlBridge : IAsyncDisposable
             200 => "OK",
             400 => "Bad Request",
             401 => "Unauthorized",
+            403 => "Forbidden",
             404 => "Not Found",
             423 => "Locked",
             _ => "Internal Server Error",
@@ -322,6 +368,18 @@ public sealed class AgentControlBridge : IAsyncDisposable
         string Body);
 }
 
+public sealed class AgentSelectDeviceRequest
+{
+    public string Device { get; init; } = "";
+}
+
+public sealed class AgentShellRequest
+{
+    public string? Device { get; init; }
+    public string Command { get; init; } = "";
+    public int? TimeoutSeconds { get; init; }
+}
+
 public sealed class AgentActionRequest
 {
     public string? Device { get; init; }
@@ -337,6 +395,10 @@ public sealed class AgentActionRequest
     public double? DeltaY { get; init; }
     public int? KeyCode { get; init; }
     public string? Text { get; init; }
+    public string? Package { get; init; }
+    public string? Filter { get; init; }
+    public bool? ThirdPartyOnly { get; init; }
+    public string? SubAction { get; init; }
     public int? CoordWidth { get; init; }
     public int? CoordHeight { get; init; }
 }
@@ -344,11 +406,21 @@ public sealed class AgentActionRequest
 public sealed record AgentActionResult(
     int TransportId,
     string Serial,
+    string DeviceModel,
     string Action,
     string Transport,
     int VideoWidth,
     int VideoHeight,
-    string? Output);
+    string? Output,
+    object? Data = null);
+
+public sealed record AgentShellResult(
+    int TransportId,
+    string Serial,
+    string DeviceModel,
+    string Command,
+    string Output,
+    string Transport = "desktop-bridge");
 
 public sealed record AgentScreenResult(
     int TransportId,
