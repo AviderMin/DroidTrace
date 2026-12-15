@@ -1,8 +1,9 @@
-﻿param(
+param(
     [ValidatePattern('^\d+\.\d+\.\d+(\.\d+)?$')]
     [string]$Version,
     [ValidateSet('x64', 'arm64')]
     [string]$Architecture = 'x64',
+    [bool]$WindowsAppSdkSelfContained = $true,
     [string]$IsccPath,
     [switch]$PublishOnly
 )
@@ -40,6 +41,7 @@ $null = New-Item -ItemType Directory -Path $outputRoot -Force
 $null = New-Item -ItemType Directory -Path $payload -Force
 $desktopProj = Join-Path $repoRoot 'src/DroidTrace.App.WinUI/DroidTrace.App.WinUI.csproj'
 $cliProj = Join-Path $repoRoot 'src/DroidTrace.Cli/DroidTrace.Cli.csproj'
+$wasdValue = if ($WindowsAppSdkSelfContained) { 'true' } else { 'false' }
 
 try {
     function Merge-Payload([string] $source, [string] $destination) {
@@ -60,26 +62,31 @@ try {
     }
 
     & dotnet clean $desktopProj -c Release -r "win-$Architecture" "-p:Platform=$Architecture" `
-        -p:DroidTracePackaged=false -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -m:1 -v:quiet
+        -p:DroidTracePackaged=false -p:WindowsPackageType=None "-p:WindowsAppSDKSelfContained=$wasdValue" -m:1 -v:quiet
     if ($LASTEXITCODE -ne 0) { throw 'Release clean failed.' }
 
     & dotnet publish $desktopProj `
         -c Release -r "win-$Architecture" --self-contained true "-p:Platform=$Architecture" `
-        -p:DroidTracePackaged=false -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true `
+        -p:DroidTracePackaged=false -p:WindowsPackageType=None "-p:WindowsAppSDKSelfContained=$wasdValue" `
         -p:UseSharedCompilation=false -p:PublishTrimmed=false -p:PublishReadyToRun=false -p:PublishSingleFile=false `
         -p:DebugType=None -p:DebugSymbols=false "-p:Version=$Version" -o $payload -m:1 -v:minimal
     if ($LASTEXITCODE -ne 0) { throw 'Self-contained publish failed.' }
 
     $targetDir = & dotnet msbuild $desktopProj -nologo -getProperty:TargetDir `
         -p:Configuration=Release "-p:Platform=$Architecture" "-p:RuntimeIdentifier=win-$Architecture" `
-        -p:DroidTracePackaged=false -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true
+        -p:DroidTracePackaged=false -p:WindowsPackageType=None "-p:WindowsAppSDKSelfContained=$wasdValue"
     if ($LASTEXITCODE -ne 0) { throw 'Cannot locate the runtime build directory.' }
     Get-ChildItem -LiteralPath ($targetDir | Out-String).Trim() | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination $payload -Recurse -Force
     }
 
-    foreach ($required in @('DroidTrace.App.WinUI.exe', 'DroidTrace.App.WinUI.dll', 'DroidTrace.App.WinUI.pri', 'Reactor.pri', 'Microsoft.UI.Xaml.Controls.pri', 'coreclr.dll', 'Microsoft.UI.Xaml.dll', 'Assets/AppIcon.ico')) {
-        if (!(Test-Path -LiteralPath (Join-Path $payload $required))) { throw "Publish output is missing $required" }
+    # WindowsAppSDK 自包含时校验其运行时资源；框架依赖时这些由目标机 Runtime 提供。
+    $required = @('DroidTrace.App.WinUI.exe', 'DroidTrace.App.WinUI.dll', 'DroidTrace.App.WinUI.pri', 'coreclr.dll', 'Assets/AppIcon.ico')
+    if ($WindowsAppSdkSelfContained) {
+        $required += @('Reactor.pri', 'Microsoft.UI.Xaml.Controls.pri', 'Microsoft.UI.Xaml.dll')
+    }
+    foreach ($requiredItem in $required) {
+        if (!(Test-Path -LiteralPath (Join-Path $payload $requiredItem))) { throw "Publish output is missing $requiredItem" }
     }
 
     $staging = Join-Path ([IO.Path]::GetTempPath()) ('DroidTrace-companions-' + [guid]::NewGuid().ToString('N'))

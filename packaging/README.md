@@ -66,6 +66,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging/package-appx.ps1 -
 
 安装 [Inno Setup 6.3 或更高版本](https://jrsoftware.org/isinfo.php)。
 
+> 若使用 `-WindowsAppSdkSelfContained:$false`（WinAppSDK 框架依赖），目标机需预先安装对应版本的 **Windows App Runtime**；默认 `true` 时无需该前置条件。
+
 ### 本地构建
 
 ```powershell
@@ -75,6 +77,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging/package-exe.ps1 -A
 
 - 默认读取 [Directory.Build.props](../Directory.Build.props) 中的版本，也可传入 `-Version`。
 - 编译器若安装在非默认路径，可传入 `-IsccPath "D:\Tools\Inno Setup 6\ISCC.exe"`。
+- **WinAppSDK 运行时**：默认 `-WindowsAppSdkSelfContained:$true`（内置 WinAppSDK，安装包约 53 MB）；若目标机已装 Windows App Runtime，可传 `-WindowsAppSdkSelfContained:$false` 将体积降到约 40 MB（`.NET` 运行时仍自包含）。
 - 如只需准备完整自包含运行目录而暂不编译安装程序，可传 `-PublishOnly`。
 - 输出位置：`artifacts/installer/<架构>/DroidTrace-Setup-<版本>-<架构>.exe` 及 `.sha256` 校验文件。
 
