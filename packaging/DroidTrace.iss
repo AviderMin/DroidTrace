@@ -11,6 +11,9 @@
 #ifndef AppArchitecture
   #define AppArchitecture "x64"
 #endif
+#ifndef IncludeAdbDriver
+  #define IncludeAdbDriver "1"
+#endif
 
 [Setup]
 AppId={{8F4C6E21-3B9A-4D7E-A512-9C1E0B4F7A28}
@@ -58,7 +61,7 @@ chinesesimplified.InstallAdbDriver=安装 Google Android USB 驱动（需管理�
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-#if AppArchitecture != "arm64"
+#if (AppArchitecture != "arm64") && (IncludeAdbDriver != "0")
 Name: "adbdriver"; Description: "{cm:InstallAdbDriver}"; GroupDescription: "{cm:AdditionalComponents}"
 #endif
 
@@ -71,7 +74,7 @@ Name: "{group}\DroidTrace"; Filename: "{app}\DroidTrace.App.WinUI.exe"
 Name: "{autodesktop}\DroidTrace"; Filename: "{app}\DroidTrace.App.WinUI.exe"; Tasks: desktopicon
 
 [Run]
-#if AppArchitecture != "arm64"
+#if (AppArchitecture != "arm64") && (IncludeAdbDriver != "0")
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\drivers\install-adb-driver.ps1"""; Tasks: adbdriver; Flags: runhidden waituntilterminated skipifsilent
 #endif
 Filename: "{app}\DroidTrace.App.WinUI.exe"; Description: "{cm:LaunchProgram,DroidTrace}"; Flags: nowait postinstall skipifsilent

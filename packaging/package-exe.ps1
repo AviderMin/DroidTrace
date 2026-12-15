@@ -4,6 +4,8 @@ param(
     [ValidateSet('x64', 'arm64')]
     [string]$Architecture = 'x64',
     [bool]$WindowsAppSdkSelfContained = $true,
+    [bool]$DotnetSelfContained = $true,
+    [bool]$IncludeUsbDriver = $true,
     [string]$IsccPath,
     [switch]$PublishOnly
 )
@@ -42,6 +44,7 @@ $null = New-Item -ItemType Directory -Path $payload -Force
 $desktopProj = Join-Path $repoRoot 'src/DroidTrace.App.WinUI/DroidTrace.App.WinUI.csproj'
 $cliProj = Join-Path $repoRoot 'src/DroidTrace.Cli/DroidTrace.Cli.csproj'
 $wasdValue = if ($WindowsAppSdkSelfContained) { 'true' } else { 'false' }
+$dotnetScValue = if ($DotnetSelfContained) { 'true' } else { 'false' }
 
 try {
     function Merge-Payload([string] $source, [string] $destination) {
@@ -66,7 +69,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Release clean failed.' }
 
     & dotnet publish $desktopProj `
-        -c Release -r "win-$Architecture" --self-contained true "-p:Platform=$Architecture" `
+        -c Release -r "win-$Architecture" --self-contained $dotnetScValue "-p:Platform=$Architecture" `
         -p:DroidTracePackaged=false -p:WindowsPackageType=None "-p:WindowsAppSDKSelfContained=$wasdValue" `
         -p:UseSharedCompilation=false -p:PublishTrimmed=false -p:PublishReadyToRun=false -p:PublishSingleFile=false `
         -p:DebugType=None -p:DebugSymbols=false "-p:Version=$Version" -o $payload -m:1 -v:minimal
@@ -81,7 +84,10 @@ try {
     }
 
     # WindowsAppSDK 自包含时校验其运行时资源；框架依赖时这些由目标机 Runtime 提供。
-    $required = @('DroidTrace.App.WinUI.exe', 'DroidTrace.App.WinUI.dll', 'DroidTrace.App.WinUI.pri', 'coreclr.dll', 'Assets/AppIcon.ico')
+    $required = @('DroidTrace.App.WinUI.exe', 'DroidTrace.App.WinUI.dll', 'DroidTrace.App.WinUI.pri', 'Assets/AppIcon.ico')
+    if ($DotnetSelfContained) {
+        $required += 'coreclr.dll'
+    }
     if ($WindowsAppSdkSelfContained) {
         $required += @('Reactor.pri', 'Microsoft.UI.Xaml.Controls.pri', 'Microsoft.UI.Xaml.dll')
     }
@@ -93,7 +99,7 @@ try {
     try {
         $staged = Join-Path $staging 'cli'
         & dotnet publish $cliProj `
-            -c Release -r "win-$Architecture" --self-contained true "-p:Platform=$Architecture" `
+            -c Release -r "win-$Architecture" --self-contained $dotnetScValue "-p:Platform=$Architecture" `
             -p:UseSharedCompilation=false -p:PublishTrimmed=false -p:PublishReadyToRun=false `
             -p:DebugType=None -p:DebugSymbols=false "-p:Version=$Version" -o $staged -m:1 -v:minimal
         if ($LASTEXITCODE -ne 0) { throw 'CLI publish failed.' }
@@ -118,7 +124,7 @@ try {
     }
 
     # x64 安装包附带官方签名的 Google Android USB 驱动（仅含 amd64 文件以精简体积）与提权安装脚本
-    if ($Architecture -ne 'arm64') {
+    if ($Architecture -ne 'arm64' -and $IncludeUsbDriver) {
         $drvVendor = Join-Path $repoRoot 'packaging/vendor/usb_driver'
         if (!(Test-Path -LiteralPath (Join-Path $drvVendor 'android_winusb.inf'))) {
             throw "Bundled USB driver directory is missing android_winusb.inf: $drvVendor"
@@ -175,7 +181,8 @@ Third-party components retain their own licenses and notices.
     Write-Output ("Published payload: {0} ({1:N1} MB, one shared .NET runtime)" -f $payload, ($payloadBytes / 1MB))
     if ($PublishOnly) { return }
 
-    & $IsccPath "/DAppVersion=$Version" "/DAppArchitecture=$Architecture" "/DPayloadDir=$payload" "/DOutputDir=$outputRoot" (Join-Path $repoRoot 'packaging/DroidTrace.iss')
+    $includeDriverDefine = if ($Architecture -ne 'arm64' -and $IncludeUsbDriver) { '1' } else { '0' }
+    & $IsccPath "/DAppVersion=$Version" "/DAppArchitecture=$Architecture" "/DPayloadDir=$payload" "/DOutputDir=$outputRoot" "/DIncludeAdbDriver=$includeDriverDefine" (Join-Path $repoRoot 'packaging/DroidTrace.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
 
     $installer = Join-Path $outputRoot "DroidTrace-Setup-$Version-$Architecture.exe"
