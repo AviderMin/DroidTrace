@@ -537,7 +537,7 @@ public sealed class WorkspaceService : IAsyncDisposable
             {
                 try
                 {
-                    var cmd = PerfSamplerScript.BuildStreamCommand(useRoot, intervalSeconds: 1);
+                    var cmd = PerfSamplerScript.BuildStreamCommand(useRoot, intervalSeconds: 0.2);
                     var stream = await _adb.ExecOutAsync(tid, cmd, ct).ConfigureAwait(false);
                     await using (stream.ConfigureAwait(false))
                     await using (ct.Register(() => { try { stream.Dispose(); } catch { } }))

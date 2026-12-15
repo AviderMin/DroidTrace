@@ -144,11 +144,13 @@ public static class PerfSamplerScript
         return $"{runner} -c '{SampleBody}'";
     }
 
-    public static string BuildStreamCommand(bool useRoot, int intervalSeconds = 1)
+    public static string BuildStreamCommand(bool useRoot, double intervalSeconds = 1)
     {
-        var sec = Math.Clamp(intervalSeconds, 1, 60);
+        // 支持小数秒（如 0.2 = 200ms）；toybox/busybox 的 sleep 均接受小数秒。
+        var sec = Math.Clamp(intervalSeconds, 0.1, 60);
+        var secText = sec.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
         var runner = useRoot ? "su" : "sh";
-        return $"{runner} -c 'while true; do {SampleBody}; sleep {sec}; done'";
+        return $"{runner} -c 'while true; do {SampleBody}; sleep {secText}; done'";
     }
 }
 
